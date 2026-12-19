@@ -1,0 +1,73 @@
+name: Build & Upload TestFlight
+
+on:
+  workflow_dispatch:
+  schedule:
+    # 每月 1 日 UTC 03:00（北京时间 11:00）自动续期 90 天有效期
+    - cron: '0 3 1 * *'
+
+jobs:
+  build-upload:
+    runs-on: xcode-27
+    timeout-minutes: 350
+    env:
+      ASC_KEY_ID: SSLGZSQ474
+      ASC_ISSUER_ID: 8e378adb-df24-404c-8669-72d39032539a
+      KEYCHAIN_PASSWORD: tg-keychain-2026
+    steps:
+      - name: Checkout (personal branch, submodules)
+        uses: actions/checkout@v4
+        with:
+          ref: personal
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Install ASC API key
+        run: |
+          mkdir -p ~/.appstoreconnect/private_keys
+          printf '%s\n' "${{ secrets.ASC_API_KEY_P8 }}" > ~/.appstoreconnect/private_keys/AuthKey_SSLGZSQ474.p8
+          chmod 600 ~/.appstoreconnect/private_keys/AuthKey_SSLGZSQ474.p8
+
+      - name: Write distribution private key
+        run: printf '%s\n' "${{ secrets.DIST_KEY_PEM }}" > /tmp/dist.key
+
+      - name: Regenerate distribution profiles
+        run: node build-system/personal/tf-profiles.mjs
+
+      - name: Set up signing keychain
+        run: |
+          node build-system/personal/fetch-dist-cert.mjs /tmp/dist.der
+          openssl x509 -inform DER -in /tmp/dist.der -out /tmp/dist.pem
+          openssl pkcs12 -export -inkey /tmp/dist.key -in /tmp/dist.pem -out /tmp/dist.p12 \
+            -passout pass:"$KEYCHAIN_PASSWORD"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" build.keychain
+          security import /tmp/dist.p12 -k build.keychain -P "$KEYCHAIN_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASSWORD" build.keychain
+          security list-keychain -d user -s build.keychain login.keychain
+
+      - name: Build release (TestFlight)
+        run: |
+          python3 build-system/Make/Make.py --overrideXcodeVersion \
+            --cacheDir "$HOME/telegram-bazel-cache" build \
+            --configurationPath build-system/personal-tf-configuration.json \
+            --codesigningInformationPath "$HOME/telegram-codesigning/profiles-appstore" \
+            --buildNumber=${{ github.run_number }} \
+            --configuration=release_arm64
+
+      - name: Upload to TestFlight
+        run: |
+          xcrun altool --upload-app -f bazel-bin/Telegram/Telegram.ipa -t ios \
+            --apiKey SSLGZSQ474 --apiIssuer "$ASC_ISSUER_ID"
+
+      - name: Wait for processing
+        env:
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          for i in $(seq 1 40); do
+            state=$(node build-system/personal/poll-state.mjs)
+            echo "[$i] processingState=$state"
+            if [ "$state" = "VALID" ]; then echo "BUILD READY FOR TESTFLIGHT"; exit 0; fi
+            if [ "$state" = "FAILED" ]; then echo "PROCESSING FAILED"; exit 1; fi
+            sleep 60
+          done
+          echo "processing wait timed out (build usually still turns valid; check ASC web)"
