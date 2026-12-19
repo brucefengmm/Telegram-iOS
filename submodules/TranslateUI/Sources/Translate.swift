@@ -8,6 +8,27 @@ import TelegramCore
 import SwiftUI
 import Translation
 import Combine
+import os.log
+
+func translateSendDebugLog(_ line: String) {
+    let path = NSTemporaryDirectory() + "translate_debug.log"
+    let stamped = "\(Int(Date().timeIntervalSince1970)) \(line)\n"
+    // Errors only, and the file is capped: past 32KB it starts over.
+    if let attributes = try? FileManager.default.attributesOfItem(atPath: path), let size = attributes[.size] as? Int, size > 32 * 1024 {
+        try? FileManager.default.removeItem(atPath: path)
+    }
+    if let handle = FileHandle(forWritingAtPath: path) {
+        defer {
+            try? handle.close()
+        }
+        handle.seekToEndOfFile()
+        if let data = stamped.data(using: .utf8) {
+            handle.write(data)
+        }
+    } else {
+        try? stamped.data(using: .utf8)?.write(to: URL(fileURLWithPath: path))
+    }
+}
 
 // Incuding at least one Objective-C class in a swift file ensures that it doesn't get stripped by the linker
 private final class LinkHelperClass: NSObject {
@@ -360,32 +381,35 @@ private struct TranslationViewImpl: View {
                     return nil
                 }
             }
-            
-            if let firstTaskLanguagePair {
-                if let configuration = self.configuration, configuration.source?.languageCode?.identifier == firstTaskLanguagePair.0, configuration.target?.languageCode?.identifier == firstTaskLanguagePair.1 {
+
+            if let (fromLang, toLang) = firstTaskLanguagePair {
+                if let configuration = self.configuration, configuration.source?.languageCode?.identifier == fromLang, configuration.target?.languageCode?.identifier == toLang {
                     self.configuration?.invalidate()
                 } else {
                     self.configuration = .init(
-                        source: Locale.Language(identifier: firstTaskLanguagePair.0),
-                        target: Locale.Language(identifier: firstTaskLanguagePair.1)
+                        source: Locale.Language(identifier: fromLang),
+                        target: Locale.Language(identifier: toLang)
                     )
                 }
+            } else if self.configuration != nil {
+                // No queued work: invalidate anyway. `reset()` lands here after a consumer gave up on a
+                // hung request — the invalidation is what throws the stuck `session.translations` call out.
+                self.configuration?.invalidate()
             }
         }
         .translationTask(self.configuration, action: { session in
-            var task: ExperimentalInternalTranslationServiceImpl.TranslationTask?
-            task = self.taskContainer.with { taskContainer -> ExperimentalInternalTranslationServiceImpl.TranslationTask? in
-                if !taskContainer.tasks.isEmpty {
-                    return taskContainer.tasks.removeFirst()
-                } else {
-                    return nil
-                }
+            // The task is peeked, not popped: it stays the container's head while it translates, so a
+            // consumer that abandons it (disposing its signal after a timeout) can remove it and the
+            // completion below can tell "still wanted" from "dropped". A task whose consumer is gone is
+            // dropped without completing it — its result has nowhere to go.
+            let task = self.taskContainer.with { taskContainer -> ExperimentalInternalTranslationServiceImpl.TranslationTask? in
+                return taskContainer.tasks.first
             }
-            
+
             guard let task else {
                 return
             }
-            
+
             do {
                 var nextClientIdentifier: Int = 0
                 var clientIdentifierMap: [String: AnyHashable] = [:]
@@ -395,7 +419,7 @@ private struct TranslationViewImpl: View {
                     clientIdentifierMap["\(id)"] = key
                     return TranslationSession.Request(sourceText: value, clientIdentifier: "\(id)")
                 }
-                
+
                 let responses = try await session.translations(from: translationRequests)
                 var resultMap: [AnyHashable: String] = [:]
                 for response in responses {
@@ -403,13 +427,24 @@ private struct TranslationViewImpl: View {
                         resultMap[originalKey] = "\(response.targetText)"
                     }
                 }
-                
-                task.completion(resultMap)
-            } catch let e {
-                print("Translation error: \(e)")
-                task.completion(nil)
+
+                let wanted = self.taskContainer.with { taskContainer -> Bool in
+                    if taskContainer.tasks.first?.id == task.id {
+                        taskContainer.tasks.removeFirst()
+                        return true
+                    }
+                    return false
+                }
+                if wanted {
+                    task.completion(resultMap)
+                }
+            } catch {
+                print("Translation error: \(error)")
+                translateSendDebugLog("[service] session error: \(String(describing: error))")
+                ExperimentalInternalTranslationServiceImpl.internalTranslationLog.error("session error: \(String(describing: error), privacy: .public)")
+                self.handleTranslationFailure(of: task)
             }
-            
+
             let firstTaskLanguagePair = self.taskContainer.with { taskContainer -> (String, String)? in
                 if let firstTask = taskContainer.tasks.first {
                     return (firstTask.fromLang, firstTask.toLang)
@@ -417,7 +452,7 @@ private struct TranslationViewImpl: View {
                     return nil
                 }
             }
-            
+
             if let firstTaskLanguagePair {
                 if let configuration = self.configuration, configuration.source?.languageCode?.identifier == firstTaskLanguagePair.0, configuration.target?.languageCode?.identifier == firstTaskLanguagePair.1 {
                     self.configuration?.invalidate()
@@ -427,20 +462,67 @@ private struct TranslationViewImpl: View {
                         target: Locale.Language(identifier: firstTaskLanguagePair.1)
                     )
                 }
+            } else {
+                // A reset with nothing queued (a consumer gave up on a hung request): invalidate the live
+                // configuration so the stuck session throws out and can't wedge later tasks behind it.
+                self.configuration?.invalidate()
             }
         })
+    }
+
+    private func handleTranslationFailure(of task: ExperimentalInternalTranslationServiceImpl.TranslationTask) {
+        // The task is still the container's head (the action peeks, it does not pop). A task whose consumer
+        // abandoned it — its signal disposed after a timeout — has already been removed from the container:
+        // drop it silently, nothing completes and nothing requeues, so a hung session cannot poison the
+        // queue for the tasks behind it.
+        let wanted = self.taskContainer.with { container -> Bool in
+            return container.tasks.first?.id == task.id
+        }
+        if !wanted {
+            ExperimentalInternalTranslationServiceImpl.internalTranslationLog.error("translation failed: task abandoned by its consumer, dropped")
+            translateSendDebugLog("[service] failed: abandoned, dropped")
+            return
+        }
+        // A missing on-device language pack fails the session here; the system presents its download prompt for
+        // the task's language pair. The task stays at the head with `retryCount` bumped, and the invalidation
+        // below restarts the session for it: when the pack installs (or the framework restarts the task after
+        // the download), the retry translates it. A second failure (unsupported pair, download cancelled)
+        // completes the task empty.
+        ExperimentalInternalTranslationServiceImpl.internalTranslationLog.error("translation failed: retryCount=\(task.retryCount, privacy: .public), \(task.fromLang, privacy: .public)->\(task.toLang, privacy: .public), \(task.retryCount < 1 ? "restarted for download" : "giving up", privacy: .public)")
+        translateSendDebugLog("[service] failed retryCount=\(task.retryCount) \(task.fromLang)->\(task.toLang) \(task.retryCount < 1 ? "restart" : "give up")")
+        if task.retryCount >= 1 {
+            self.taskContainer.with { container in
+                if container.tasks.first?.id == task.id {
+                    container.tasks.removeFirst()
+                }
+            }
+            task.completion(nil)
+            return
+        }
+        task.retryCount += 1
+        if self.configuration != nil {
+            self.configuration?.invalidate()
+        } else {
+            self.configuration = TranslationSession.Configuration(
+                source: Locale.Language(identifier: task.fromLang),
+                target: Locale.Language(identifier: task.toLang)
+            )
+        }
     }
 }
 
 @available(iOS 18.0, macCatalyst 26.0, *)
 public final class ExperimentalInternalTranslationServiceImpl: ExperimentalInternalTranslationService {
+    static let internalTranslationLog = Logger(subsystem: "com.sweetpt.Telegram", category: "InternalTranslation")
+
     fileprivate final class TranslationTask {
         let id: Int
         let texts: [AnyHashable: String]
         let fromLang: String
         let toLang: String
+        var retryCount: Int = 0
         let completion: ([AnyHashable: String]?) -> Void
-        
+
         init(id: Int, texts: [AnyHashable: String], fromLang: String, toLang: String, completion: @escaping ([AnyHashable: String]?) -> Void) {
             self.id = id
             self.texts = texts
@@ -501,6 +583,14 @@ public final class ExperimentalInternalTranslationServiceImpl: ExperimentalInter
                 }
             }
         }
+
+        /// Bumps the trigger with nothing queued: the view's `onChange` invalidates the live configuration,
+        /// which throws a hung `session.translations` call out on the cancellation. This is how a consumer
+        /// that gave up on a request (a timeout) unwinds the session instead of leaving it stuck — a stuck
+        /// session would otherwise process every later task last, or never.
+        public func reset() {
+            self.taskTrigger.shouldInvalidate += 1
+        }
     }
     
     private let impl: QueueLocalObject<Impl>
@@ -517,6 +607,12 @@ public final class ExperimentalInternalTranslationServiceImpl: ExperimentalInter
                 subscriber.putNext(result)
                 subscriber.putCompletion()
             })
+        }
+    }
+
+    public func reset() {
+        self.impl.with { impl in
+            impl.reset()
         }
     }
 }

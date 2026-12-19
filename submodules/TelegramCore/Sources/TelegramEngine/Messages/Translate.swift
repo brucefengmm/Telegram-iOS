@@ -228,6 +228,10 @@ func _internal_translateMessages(account: Account, messageIds: [EngineMessage.Id
 
 public protocol ExperimentalInternalTranslationService: AnyObject {
     func translate(texts: [AnyHashable: String], fromLang: String, toLang: String) -> Signal<[AnyHashable: String]?, NoError>
+    /// Requests that the underlying session be invalidated: a hung request (`session.translations` that
+    /// never returns nor throws) throws out on the cancellation and the task queue recovers, instead of
+    /// every later task queueing behind the stuck one.
+    func reset()
 }
 
 public var engineExperimentalInternalTranslationService: ExperimentalInternalTranslationService?

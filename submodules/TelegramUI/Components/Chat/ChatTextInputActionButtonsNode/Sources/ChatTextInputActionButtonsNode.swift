@@ -170,6 +170,15 @@ public final class ChatTextInputActionButtonsNode: ASDisplayNode, ChatSendMessag
     public var sendButtonRadialStatusNode: ChatSendButtonRadialStatusNode?
     public var sendButtonHasApplyIcon = false
     public var animatingSendButton = false
+
+    /// The "send in English" button: a second capsule to the left of the send one, shown with it (the host sets
+    /// `showsTranslateSendButton` before `updateLayout` and receives taps through `onTranslateSendButton`).
+    public let translateSendBackgroundView: UIImageView
+    public let translateSendButton: HighlightTrackingButtonNode
+    public var onTranslateSendButton: (() -> Void)?
+    public var showsTranslateSendButton = false
+    public var translateSendInFlight = false
+    private var translateSendBackgroundImageDiameter: CGFloat?
     
     public let textNode: ImmediateAnimatedCountLabelNode
     
@@ -251,6 +260,14 @@ public final class ChatTextInputActionButtonsNode: ASDisplayNode, ChatSendMessag
         self.sendButtonHighlightLayer = TintedGlassHighlightLayer()
         self.sendButtonBackgroundView.layer.addSublayer(self.sendButtonHighlightLayer)
         self.sendButton = HighlightTrackingButtonNode(pointerStyle: nil)
+
+        self.translateSendBackgroundView = UIImageView()
+        self.translateSendButton = HighlightTrackingButtonNode()
+        self.translateSendButton.setImage(ChatTextInputActionButtonsNode.translateSendGlyphImage(), for: [])
+        self.translateSendButton.accessibilityLabel = strings.Conversation_ContextMenuTranslate
+        self.translateSendBackgroundView.alpha = 0.0
+        self.translateSendButton.alpha = 0.0
+        self.translateSendButton.isUserInteractionEnabled = false
         
         self.textNode = ImmediateAnimatedCountLabelNode()
         self.textNode.isUserInteractionEnabled = false
@@ -297,6 +314,8 @@ public final class ChatTextInputActionButtonsNode: ASDisplayNode, ChatSendMessag
         self.sendContainerNode.view.addSubview(self.sendButtonBackgroundView)
         self.sendContainerNode.addSubnode(self.sendButton)
         self.sendContainerNode.addSubnode(self.textNode)
+        self.view.addSubview(self.translateSendBackgroundView)
+        self.addSubnode(self.translateSendButton)
         self.view.addSubview(self.expandMediaInputButtonBackgroundView)
         
         self.expandMediaInputButton.highligthedChanged = { [weak self] highlighted in
@@ -309,6 +328,8 @@ public final class ChatTextInputActionButtonsNode: ASDisplayNode, ChatSendMessag
                 self.expandMediaInputButton.layer.animateScale(from: CGFloat((presentationLayer.value(forKeyPath: "transform.scale.y") as? NSNumber)?.floatValue ?? 1.0), to: 1.0, duration: 0.25, removeOnCompletion: false)
             }
         }
+
+        self.translateSendButton.addTarget(self, action: #selector(self.translateSendButtonPressed), forControlEvents: .touchUpInside)
     }
     
     deinit {
@@ -408,19 +429,9 @@ public final class ChatTextInputActionButtonsNode: ASDisplayNode, ChatSendMessag
         return tinted
     }
     
-    public func updateLayout(size: CGSize, isMediaInputExpanded: Bool, showTitle: Bool, currentMessageEffectId: Int64?, transition: ContainedViewLayoutTransition, interfaceState: ChatPresentationInterfaceState) -> CGSize {
+    public func updateLayout(size: CGSize, isMediaInputExpanded: Bool, showTitle: Bool, currentMessageEffectId: Int64?, transition: ContainedViewLayoutTransition, interfaceState: ChatPresentationInterfaceState, showsTranslateSendButton: Bool = false) -> CGSize {
         self.validLayout = size
-        
-        var innerSize = size
-        innerSize.width = self.sendButtonWidth + 3.0 * 2.0
-        
-        let defaultGlassTintColor: GlassBackgroundView.TintColor
-        if case .clear = interfaceState.preferredGlassType {
-            defaultGlassTintColor = .init(kind: .clear)
-        } else {
-            defaultGlassTintColor = .init(kind: .panel)
-        }
-        
+
         var starsAmount: Int64?
         if let sendPaidMessageStars = interfaceState.sendPaidMessageStars, interfaceState.interfaceState.editMessage == nil {
             var amount: Int64
@@ -439,7 +450,23 @@ public final class ChatTextInputActionButtonsNode: ASDisplayNode, ChatSendMessag
             }
             starsAmount = amount
         }
-        
+
+        var innerSize = size
+        // The translate button hides while the send button shows the Stars price: the price belongs to the send
+        // alone, and the field's clearance math expects one button width per capsule.
+        let translateSendWidth: CGFloat = showsTranslateSendButton && starsAmount == nil ? self.sendButtonWidth + 6.0 : 0.0
+        innerSize.width = self.sendButtonWidth + 3.0 * 2.0 + translateSendWidth
+        // Everything of the send button's own (capsule, ring, glass) is laid out in these bounds, local to
+        // `sendContainerNode`; the translate button occupies the `translateSendWidth` to its left.
+        let sendCapsuleSize = CGSize(width: self.sendButtonWidth + 3.0 * 2.0, height: innerSize.height)
+
+        let defaultGlassTintColor: GlassBackgroundView.TintColor
+        if case .clear = interfaceState.preferredGlassType {
+            defaultGlassTintColor = .init(kind: .clear)
+        } else {
+            defaultGlassTintColor = .init(kind: .panel)
+        }
+
         if let amount = starsAmount {
             self.sendButton.imageNode.alpha = 0.0
             self.textNode.isHidden = false
@@ -519,7 +546,7 @@ public final class ChatTextInputActionButtonsNode: ASDisplayNode, ChatSendMessag
             }
         }
         
-        let sendButtonBackgroundFrame = CGRect(origin: CGPoint(), size: innerSize).insetBy(dx: 3.0, dy: 3.0)
+        let sendButtonBackgroundFrame = CGRect(origin: CGPoint(), size: sendCapsuleSize).insetBy(dx: 3.0, dy: 3.0)
         // Corner radius = min(width, height) / 2: a true capsule whatever the frame. The stretchable image
         // must be generated at that diameter — a fixed one (it was 34) reads as a rounded rect the moment
         // the frame's shorter side differs from it.
@@ -599,8 +626,10 @@ public final class ChatTextInputActionButtonsNode: ASDisplayNode, ChatSendMessag
         
         if self.isSendDisabled {
             transition.updateTintColor(view: self.sendButtonBackgroundView, color: interfaceState.theme.chat.inputPanel.panelControlAccentColor.withMultiplied(hue: 1.0, saturation: 0.0, brightness: 0.5).withMultipliedAlpha(0.25))
+            transition.updateTintColor(view: self.translateSendBackgroundView, color: interfaceState.theme.chat.inputPanel.panelControlAccentColor.withMultiplied(hue: 1.0, saturation: 0.0, brightness: 0.5).withMultipliedAlpha(0.25))
         } else {
             transition.updateTintColor(view: self.sendButtonBackgroundView, color: self.customSendColor ?? interfaceState.theme.chat.inputPanel.panelControlAccentColor)
+            transition.updateTintColor(view: self.translateSendBackgroundView, color: self.customSendColor ?? interfaceState.theme.chat.inputPanel.panelControlAccentColor)
         }
         
         if self.usesSendButtonGlass(interfaceState: interfaceState) {
@@ -681,12 +710,12 @@ public final class ChatTextInputActionButtonsNode: ASDisplayNode, ChatSendMessag
             })
         }
         
-        transition.updateFrame(layer: self.sendButton.layer, frame: CGRect(origin: CGPoint(), size: innerSize))
-        let sendContainerFrame = CGRect(origin: CGPoint(), size: innerSize)
+        transition.updateFrame(layer: self.sendButton.layer, frame: CGRect(origin: CGPoint(), size: sendCapsuleSize))
+        let sendContainerFrame = CGRect(origin: CGPoint(x: translateSendWidth, y: 0.0), size: sendCapsuleSize)
         transition.updatePosition(node: self.sendContainerNode, position: sendContainerFrame.center)
         transition.updateBounds(node: self.sendContainerNode, bounds: CGRect(origin: CGPoint(), size: sendContainerFrame.size))
-        
-        let backgroundSize = CGSize(width: innerSize.width, height: 40.0)
+
+        let backgroundSize = CGSize(width: sendCapsuleSize.width, height: 40.0)
         let backgroundFrame = CGRect(origin: CGPoint(x: showTitle ? 5.0 + UIScreenPixel : floorToScreenPixels((size.width - backgroundSize.width) / 2.0), y: floorToScreenPixels((size.height - backgroundSize.height) / 2.0)), size: backgroundSize)
         
         transition.updateFrame(view: self.expandMediaInputButton, frame: CGRect(origin: CGPoint(), size: size))
@@ -720,6 +749,17 @@ public final class ChatTextInputActionButtonsNode: ASDisplayNode, ChatSendMessag
                 effectBadgeView?.removeFromSuperview()
             })
         }
+        
+        let translateSendShown = translateSendWidth > 0.0
+        let translateSendCircleSize = CGSize(width: self.sendButtonWidth, height: innerSize.height)
+        let translateSendBackgroundFrame = CGRect(origin: CGPoint(x: 3.0, y: 3.0), size: CGSize(width: self.sendButtonWidth, height: innerSize.height - 6.0))
+        self.translateSendBackgroundView.image = self.sendButtonBackgroundView.image
+        transition.updateFrame(view: self.translateSendBackgroundView, frame: translateSendBackgroundFrame)
+        transition.updateFrame(node: self.translateSendButton, frame: CGRect(origin: CGPoint(), size: translateSendCircleSize))
+        let translateSendAlpha: CGFloat = translateSendShown ? (self.translateSendInFlight ? 0.4 : 1.0) : 0.0
+        transition.updateAlpha(layer: self.translateSendBackgroundView.layer, alpha: translateSendAlpha)
+        transition.updateAlpha(node: self.translateSendButton, alpha: translateSendAlpha)
+        self.translateSendButton.isUserInteractionEnabled = translateSendShown && !self.translateSendInFlight
         
         return innerSize
     }
@@ -775,6 +815,29 @@ public final class ChatTextInputActionButtonsNode: ASDisplayNode, ChatSendMessag
             return result
         }
         return nil
+    }
+
+    @objc private func translateSendButtonPressed() {
+        self.onTranslateSendButton?()
+    }
+
+    /// The white "A文" glyph drawn on the accent capsule.
+    private static func translateSendGlyphImage() -> UIImage? {
+        return generateImage(CGSize(width: 28.0, height: 18.0), rotatedContext: { size, context in
+            UIGraphicsPushContext(context)
+            defer {
+                UIGraphicsPopContext()
+            }
+            context.clear(CGRect(origin: CGPoint(), size: size))
+
+            let paragraphStyle = NSMutableParagraphStyle()
+            paragraphStyle.alignment = .center
+            NSAttributedString(string: "A文", attributes: [
+                .font: Font.medium(12.0),
+                .foregroundColor: UIColor.white,
+                .paragraphStyle: paragraphStyle
+            ]).draw(in: CGRect(origin: CGPoint(x: 0.0, y: floor((size.height - 16.0) * 0.5)), size: CGSize(width: size.width, height: 16.0)))
+        })
     }
 }
 

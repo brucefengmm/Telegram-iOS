@@ -1,6 +1,28 @@
 import Foundation
 import UniformTypeIdentifiers
 import UIKit
+import NaturalLanguage
+import os.log
+
+func translateSendDebugLog(_ line: String) {
+    let path = NSTemporaryDirectory() + "translate_debug.log"
+    let stamped = "\(Int(Date().timeIntervalSince1970)) \(line)\n"
+    // Errors only, and the file is capped: past 32KB it starts over.
+    if let attributes = try? FileManager.default.attributesOfItem(atPath: path), let size = attributes[.size] as? Int, size > 32 * 1024 {
+        try? FileManager.default.removeItem(atPath: path)
+    }
+    if let handle = FileHandle(forWritingAtPath: path) {
+        defer {
+            try? handle.close()
+        }
+        handle.seekToEndOfFile()
+        if let data = stamped.data(using: .utf8) {
+            handle.write(data)
+        }
+    } else {
+        try? stamped.data(using: .utf8)?.write(to: URL(fileURLWithPath: path))
+    }
+}
 import Display
 import AsyncDisplayKit
 import SwiftSignalKit
@@ -222,6 +244,13 @@ public class ChatTextInputPanelNode: ChatInputPanelNode, ASEditableTextNodeDeleg
     public var textInputBackgroundTapRecognizer: TouchDownGestureRecognizer?
     public let mediaActionButtons: ChatTextInputActionButtonsNode
     public let sendActionButtons: ChatTextInputActionButtonsNode
+    
+    // "Send in English": translates the field's text (on-device on iOS 18+, Telegram's server otherwise) and sends
+    // the result through the normal send path. The button itself lives in `sendActionButtons`, beside the send one.
+    private var translateSendInFlight = false
+    private let translateSendDisposable = MetaDisposable()
+    private let translateSendLog = Logger(subsystem: "com.sweetpt.Telegram", category: "TranslateSend")
+    
     private let slowModeButton: BoostSlowModeButton
     public var mediaRecordingAccessibilityArea: AccessibilityAreaNode?
     private let counterTextNode: ImmediateTextNode
@@ -891,7 +920,7 @@ public class ChatTextInputPanelNode: ChatInputPanelNode, ASEditableTextNodeDeleg
         
         self.mediaActionButtons = ChatTextInputActionButtonsNode(context: context, presentationInterfaceState: presentationInterfaceState, presentationContext: presentationContext, presentController: presentController)
         self.mediaActionButtons.sendContainerNode.alpha = 0.0
-        
+
         self.counterTextNode = ImmediateTextNode()
         self.counterTextNode.textAlignment = .center
         
@@ -1124,6 +1153,9 @@ public class ChatTextInputPanelNode: ChatInputPanelNode, ASEditableTextNodeDeleg
             }
         }
         self.sendActionButtons.sendButton.addTarget(self, action: #selector(self.sendButtonPressed), forControlEvents: .touchUpInside)
+        self.sendActionButtons.onTranslateSendButton = { [weak self] in
+            self?.translateSendButtonPressed()
+        }
         self.sendActionButtons.sendContainerNode.alpha = 0.0
         self.sendActionButtons.updateAccessibility()
         self.mediaActionButtons.updateAccessibility()
@@ -2975,6 +3007,11 @@ public class ChatTextInputPanelNode: ChatInputPanelNode, ASEditableTextNodeDeleg
         let sendButtonIsLaidOut = inputHasText || hasMediaDraft || hasForward || isEditingMedia
         self.updateActionButtons(hasText: inputHasText, sendButtonIsLaidOut: sendButtonIsLaidOut, transition: transition)
         
+        // "Send in English" sits beside the send button and follows it in, but only for plain text input: a media
+        // draft, a forward or a media edit sends no field text, a recording and the expanded layouts have no field
+        // for it to sit in, and the agent composer keeps its own fixed slot.
+        let translateSendButtonShown = inputHasText && !hasMediaDraft && !hasForward && !isEditingMedia && !isAgentLayout && !self.extendedSearchLayout
+
         var mediaActionButtonsSize = CGSize(width: 40.0, height: 40.0)
         var sendActionButtonsSize = CGSize(width: 40.0, height: 40.0)
         if let presentationInterfaceState = self.presentationInterfaceState {
@@ -3000,7 +3037,7 @@ public class ChatTextInputPanelNode: ChatInputPanelNode, ASEditableTextNodeDeleg
             //   the mic from the field stretched it into a pill at every other step.
             // The agent composer's send capsule is 42x36 (the design's), not fitted to the field.
             self.sendActionButtons.sendButtonWidth = isAgentLayout ? 42.0 : 40.0
-            sendActionButtonsSize = self.sendActionButtons.updateLayout(size: CGSize(width: 40.0, height: isAgentLayout ? 36.0 + 3.0 * 2.0 : minimalHeight), isMediaInputExpanded: isMediaInputExpanded, showTitle: showTitle, currentMessageEffectId: presentationInterfaceState.interfaceState.sendMessageEffect, transition: transition, interfaceState: presentationInterfaceState)
+            sendActionButtonsSize = self.sendActionButtons.updateLayout(size: CGSize(width: 40.0, height: isAgentLayout ? 36.0 + 3.0 * 2.0 : minimalHeight), isMediaInputExpanded: isMediaInputExpanded, showTitle: showTitle, currentMessageEffectId: presentationInterfaceState.interfaceState.sendMessageEffect, transition: transition, interfaceState: presentationInterfaceState, showsTranslateSendButton: translateSendButtonShown)
             self.mediaActionButtons.hidesMicBackground = isAgentLayout
             mediaActionButtonsSize = self.mediaActionButtons.updateLayout(size: CGSize(width: 40.0, height: 40.0), isMediaInputExpanded: isMediaInputExpanded, showTitle: false, currentMessageEffectId: presentationInterfaceState.interfaceState.sendMessageEffect, transition: transition, interfaceState: presentationInterfaceState)
         }
@@ -4191,6 +4228,7 @@ public class ChatTextInputPanelNode: ChatInputPanelNode, ASEditableTextNodeDeleg
         if let (rect, containerSize) = self.absoluteRect {
             self.sendActionButtons.updateAbsoluteRect(CGRect(x: rect.origin.x + sendActionButtonsFrame.origin.x, y: rect.origin.y + sendActionButtonsFrame.origin.y, width: sendActionButtonsFrame.width, height: sendActionButtonsFrame.height), within: containerSize, transition: transition)
         }
+
         
         let slowModeButtonFrame = CGRect(origin: CGPoint(x: hideOffset.x + width - rightInset - 5.0 - slowModeButtonSize.width + composeButtonsOffset, y: hideOffset.y + panelHeight - minimalHeight), size: slowModeButtonSize)
         transition.updateFrame(node: self.slowModeButton, frame: slowModeButtonFrame)
@@ -6669,6 +6707,156 @@ public class ChatTextInputPanelNode: ChatInputPanelNode, ASEditableTextNodeDeleg
         } else {
             self.sendMessage()
         }
+    }
+
+    /// "Send in English": translates the field's text (on-device on iOS 18+, Telegram's server otherwise) and hands
+    /// the result to the normal send path, so slow mode, edit-message length checks, dictation and the message
+    /// enqueue all behave exactly as they do for the send button.
+    @objc func translateSendButtonPressed() {
+        guard !self.translateSendInFlight else {
+            return
+        }
+        // iOS keyboard dictation holds the dictated text as marked text: commit it first (the same thing the
+        // regular send path does). Replacing the content under a live marked range wedges the text input — the
+        // dictation session is left half-finalized and the keyboard then fails to come back.
+        if let richTextInputNode = self.richTextInputNode, richTextInputNode.isInputFirstResponder {
+            richTextInputNode.applyAutocorrection()
+        }
+        let currentState = self.inputTextState
+        guard !currentState.isEmpty else {
+            return
+        }
+        // Only entity-expressible content can be translated: the translated state is built from the flat text, which
+        // would retype structural blocks (heading/list/table/media) as body paragraphs.
+        guard currentState.content.isEntityExpressible(options: []) else {
+            self.sendActionButtons.translateSendButton.view.layer.addShakeAnimation()
+            self.hapticFeedback.error()
+            return
+        }
+        let inputAttributed = currentState.inputText
+        let inputText = inputAttributed.string
+        guard !inputText.isEmpty else {
+            return
+        }
+
+        // The engine chokes on emoji anywhere in the input — placeholders beside or ahead of the text stall the
+        // session past the timeout (observed with `⟦0⟧⟦1⟧⟦2⟧阿拉…` and with a trailing `⟦0⟧`) — and the language
+        // recognizer skews to English on emoji/short mixed input anyway. So the input is stripped to plain text
+        // for the translation; the emojis ride along outside it and are re-attached to the result, so an emoji
+        // never disappears from the message.
+        var emojiTokens: [String] = []
+        var textWithoutEmoji = ""
+        for character in inputText {
+            if Self.isEmojiCharacter(character) {
+                emojiTokens.append(String(character))
+            } else {
+                textWithoutEmoji.append(character)
+            }
+        }
+        let translationInput = textWithoutEmoji.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let recognizer = NLLanguageRecognizer()
+        recognizer.processString(translationInput)
+        let dominantLanguage: String? = recognizer.dominantLanguage.map { $0.rawValue }
+        // The recognizer still calls short CJK input English now and then; any CJK ideograph decides it.
+        let hasCJK = translationInput.unicodeScalars.contains { scalar in
+            (0x3400...0x9FFF).contains(scalar.value) || (0xF900...0xFAFF).contains(scalar.value)
+        }
+        let sourceLanguage = hasCJK ? "zh" : dominantLanguage
+
+        // Nothing to translate (English, undetectable, or pure emoji): send as-is.
+        if translationInput.isEmpty || sourceLanguage == nil || sourceLanguage?.hasPrefix("en") == true {
+            self.sendButtonPressed()
+            return
+        }
+
+        // Local translation only (the iOS 18+ system engine): never a cloud round trip. When the language pack for
+        // the pair isn't on the device the system prompts to download it, the task is retried once that install
+        // completes, and a failure that remains (unsupported pair, download cancelled) shakes the button.
+        guard #available(iOS 18.0, macCatalyst 26.0, *), let internalService = engineExperimentalInternalTranslationService else {
+            self.translateSendLog.error("local translation service unavailable (iOS < 18 or not initialized)")
+            translateSendDebugLog("[panel] service unavailable")
+            self.sendActionButtons.translateSendButton.view.layer.addShakeAnimation()
+            self.hapticFeedback.error()
+            return
+        }
+
+        // Local translation only (the iOS 18+ system engine): never a cloud round trip. When the language pack for
+        // the pair isn't on the device the system prompts to download it, the task is retried once that install
+        // completes, and a failure that remains (unsupported pair, download cancelled) shakes the button.
+
+        // A result that never arrives (a download prompt that sits unanswered, a stalled session) must not leave the
+        // button dimmed forever: after 15s the wait is given up and the button recovers.
+        let translation = (internalService.translate(texts: [0: translationInput], fromLang: sourceLanguage ?? "en", toLang: "en")
+            |> timeout(15.0, queue: .mainQueue(), alternate: .single(nil))
+            |> map { result -> String? in
+                guard let translated = result?[0], !translated.isEmpty else {
+                    return nil
+                }
+                return translated
+            }
+            |> castError(TranslationError.self))
+
+        self.translateSendInFlight = true
+        self.sendActionButtons.translateSendInFlight = true
+        self.sendActionButtons.translateSendButton.alpha = 0.4
+        self.translateSendDisposable.set(((translation |> deliverOnMainQueue).start(next: { [weak self] result in
+            guard let self else {
+                return
+            }
+            self.translateSendInFlight = false
+            self.sendActionButtons.translateSendInFlight = false
+            self.sendActionButtons.translateSendButton.alpha = 1.0
+            guard var translatedText = result, !translatedText.isEmpty else {
+                self.translateSendLog.error("translate failed or timed out (15s)")
+                translateSendDebugLog("[panel] FAILED or timed out")
+                // Unwind whatever the service is still waiting on (a hung session keeps every later
+                // translation queued behind it).
+                internalService.reset()
+                self.sendActionButtons.translateSendButton.view.layer.addShakeAnimation()
+                self.hapticFeedback.error()
+                return
+            }
+            if !emojiTokens.isEmpty {
+                translatedText += " " + emojiTokens.joined()
+            }
+
+            // Replace the field's content in place, then let the normal send path take it: it reads the field's
+            // live state (`sendCurrentMessage`), so the translated text goes out exactly as a typed one would.
+            let translatedState = ChatTextInputState(inputText: NSAttributedString(string: translatedText))
+            self.updateInputTextState(
+                translatedState,
+                keepSendButtonEnabled: self.keepSendButtonEnabled,
+                extendedSearchLayout: self.extendedSearchLayout,
+                accessoryItems: self.accessoryItemButtons.map { $0.0 },
+                animated: false
+            )
+            self.sendButtonPressed()
+        }, error: { [weak self] _ in
+            guard let self else {
+                return
+            }
+            self.translateSendLog.error("translation signal errored")
+            translateSendDebugLog("[panel] signal error")
+            self.translateSendInFlight = false
+            self.sendActionButtons.translateSendInFlight = false
+            self.sendActionButtons.translateSendButton.alpha = 1.0
+            self.sendActionButtons.translateSendButton.view.layer.addShakeAnimation()
+            self.hapticFeedback.error()
+        })))
+    }
+
+    /// Whether a character is an emoji (colorful, a flag pair, a keycap sequence or a ZWJ cluster) that the
+    /// translation engine should carry through untouched.
+    private static func isEmojiCharacter(_ character: Character) -> Bool {
+        guard character.unicodeScalars.count <= 8, let first = character.unicodeScalars.first else {
+            return false
+        }
+        if first.properties.isEmojiPresentation {
+            return true
+        }
+        // ❤️ (2764) and ⭐ (2B50) default to text presentation without a variation selector.
+        return first.value == 0x2764 || first.value == 0x2B50
     }
 
     /// The chat has taken the field's text to be sent (`ChatControllerNode.sendCurrentMessage`, once its `sendMessages`

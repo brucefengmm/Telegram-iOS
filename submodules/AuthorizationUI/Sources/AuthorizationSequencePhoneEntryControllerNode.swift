@@ -323,6 +323,7 @@ final class AuthorizationSequencePhoneEntryControllerNode: ASDisplayNode {
     private let proceedNode: SolidRoundedButtonNode
     
     private var qrNode: ASImageNode?
+    private let qrLoginButtonNode: ASTextNode
     private let exportTokenDisposable = MetaDisposable()
     private let tokenEventsDisposable = MetaDisposable()
     var accountUpdated: ((UnauthorizedAccount) -> Void)?
@@ -431,6 +432,13 @@ final class AuthorizationSequencePhoneEntryControllerNode: ASDisplayNode {
         self.proceedNode.isEnabled = false
         self.proceedNode.accessibilityIdentifier = "Auth.PhoneEntry.ContinueButton"
 
+        // Personal build: a visible entry point for the (otherwise hidden) QR-code login.
+        // Tapping it shows a QR token that an already-logged-in device approves via
+        // Settings ▸ Devices ▸ Link Desktop Device, bypassing SMS and server captchas.
+        self.qrLoginButtonNode = ASTextNode()
+        self.qrLoginButtonNode.attributedText = NSAttributedString(string: "通过二维码登录（用旧设备扫码） / Log in by QR Code", font: Font.regular(15.0), textColor: theme.list.itemAccentColor, paragraphAlignment: .center)
+        self.qrLoginButtonNode.maximumNumberOfLines = 2
+
         super.init()
         
         self.setViewBlock({
@@ -446,6 +454,7 @@ final class AuthorizationSequencePhoneEntryControllerNode: ASDisplayNode {
         self.addSubnode(self.phoneAndCountryNode)
         self.addSubnode(self.contactSyncNode)
         self.addSubnode(self.proceedNode)
+        self.addSubnode(self.qrLoginButtonNode)
         self.addSubnode(self.animationNode)
         self.addSubnode(self.managedAnimationNode)
         self.contactSyncNode.isHidden = true
@@ -492,6 +501,8 @@ final class AuthorizationSequencePhoneEntryControllerNode: ASDisplayNode {
         self.proceedNode.pressed = { [weak self] in
             self?.checkPhone?()
         }
+
+        self.qrLoginButtonNode.view.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(self.qrLoginButtonPressed(_:))))
         
         self.animationNode.completed = { [weak self] _ in
             self?.animationNode.removeFromSupernode()
@@ -506,11 +517,8 @@ final class AuthorizationSequencePhoneEntryControllerNode: ASDisplayNode {
     
     override func didLoad() {
         super.didLoad()
-        
+
         self.titleNode.view.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(self.debugTap(_:))))
-        #if DEBUG && false
-        self.noticeNode.view.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(self.debugQrTap(_:))))
-        #endif
     }
     
     private var animationSnapshotView: UIView?
@@ -657,6 +665,10 @@ final class AuthorizationSequencePhoneEntryControllerNode: ASDisplayNode {
             self.contactSyncNode.isHidden = true
         }
 
+        // Personal build: the QR-login entry button, as the last item of the stack.
+        let qrLoginButtonSize = self.qrLoginButtonNode.updateLayout(CGSize(width: maximumWidth - inset * 2.0, height: CGFloat.greatestFiniteMagnitude))
+        items.append(AuthorizationLayoutItem(node: self.qrLoginButtonNode, size: qrLoginButtonSize, spacingBefore: AuthorizationLayoutItemSpacing(weight: 14.0, maxValue: 14.0), spacingAfter: AuthorizationLayoutItemSpacing(weight: 0.0, maxValue: 0.0)))
+
         if layout.size.width > 320.0, !authorizationLayoutItemsFit(height: layout.size.height - insets.top - insets.bottom - additionalBottomInset, items: items) {
             items.removeFirst()
             insets.top = navigationBarHeight
@@ -679,7 +691,12 @@ final class AuthorizationSequencePhoneEntryControllerNode: ASDisplayNode {
         }
         
         transition.updateFrame(node: self.proceedNode, frame: buttonFrame)
-        
+
+        // Personal build: keep the QR (once shown) centered horizontally in the content band.
+        if let qrNode = self.qrNode {
+            transition.updateFrame(node: qrNode, frame: CGRect(origin: CGPoint(x: bandMinX + floorToScreenPixels((bandWidth - 200.0) / 2.0), y: insets.top + 24.0), size: qrNode.bounds.size))
+        }
+
         self.animationNode.updateLayout(size: animationSize)
         
         let _ = layoutAuthorizationItems(bounds: CGRect(origin: CGPoint(x: bandMinX, y: insets.top), size: CGSize(width: bandWidth, height: layout.size.height - insets.top - insets.bottom - additionalBottomInset)), items: items, transition: transition, failIfDoesNotFit: false)
@@ -725,13 +742,17 @@ final class AuthorizationSequencePhoneEntryControllerNode: ASDisplayNode {
         }
     }
     
-    @objc private func debugQrTap(_ recognizer: UITapGestureRecognizer) {
+    @objc private func qrLoginButtonPressed(_ recognizer: UITapGestureRecognizer) {
+        self.showQrLogin()
+    }
+
+    private func showQrLogin() {
         if self.qrNode == nil {
             let qrNode = ASImageNode()
             qrNode.frame = CGRect(origin: CGPoint(x: 16.0, y: 64.0 + 16.0), size: CGSize(width: 200.0, height: 200.0))
             self.qrNode = qrNode
             self.addSubnode(qrNode)
-            
+
             self.refreshQrToken()
         }
     }
