@@ -42,6 +42,27 @@ xcrun devicectl device install app --device 00008160-0014284A22980036 <解包后
 ```
 设备已配对：Bruce iPhone18 pro（00008160-0014284A22980036）。
 
+## TestFlight 分发（2026-12-19 起启用）
+
+- App Store Connect：**Telegram Personal**（app id 6849444508，bundle com.sweetpt.Telegram，团队 D7A8G8U3NT）
+- 配置：`build-system/personal-tf-configuration.json`（is_appstore_build=true）
+- 描述文件脚本：`build-system/personal/tf-profiles.mjs`（重建 7 个 App Store 分发 profile 到 `~/telegram-codesigning/profiles-appstore/profiles/`）
+- 测试员脚本：`build-system/personal/tf-testers.mjs`（内部组 "Internal Testers"，3 个 ADMIN 账号自动有权限）
+- 编译上传：
+```sh
+python3 build-system/Make/Make.py --overrideXcodeVersion \
+  --cacheDir ~/telegram-bazel-cache build \
+  --configurationPath build-system/personal-tf-configuration.json \
+  --codesigningInformationPath ~/telegram-codesigning/profiles-appstore \
+  --buildNumber=2 --configuration=release_arm64   # buildNumber 每次上传 +1
+xcrun altool --upload-app -f bazel-bin/Telegram/Telegram.ipa -t ios \
+  --apiKey SSLGZSQ474 --apiIssuer 8e378adb-df24-404c-8669-72d39032539a
+```
+- 已上传 build 2（2026-12-19，processingState=VALID）
+- **每个构建 90 天有效期**，到期重新编译上传（buildNumber +1）
+- 推送通知为 production APNS，真正可用
+- GitHub 备份：github.com/brucefengmm/Telegram-iOS 分支 `personal`（远程名 `fork`）；上游拉取走镜像 `origin`
+
 ## 备注
 - api_id=8/api_hash 是 Telegram 官方公开的桌面端凭据（来自仓库 appstore-configuration.json），个人使用没有问题。
 - 描述文件一年有效；设备 UDID 已注册。若以后新增设备，重跑 ~/mini-provision 的 xcodebuild 命令刷新 profile 即可。
