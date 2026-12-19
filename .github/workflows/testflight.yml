@@ -46,12 +46,34 @@ jobs:
         run: |
           node build-system/personal/fetch-dist-cert.mjs /tmp/dist.der
           openssl x509 -inform DER -in /tmp/dist.der -out /tmp/dist.pem
-          openssl pkcs12 -export -inkey /tmp/dist.key -in /tmp/dist.pem -out /tmp/dist.p12 \
+
+          # macOS `security` cannot import modern (PBMAC1) pkcs12 files — emit a
+          # legacy SHA1/3DES one. Pick an openssl that supports -legacy; LibreSSL's
+          # own export is already legacy-compatible.
+          OPENSSL_BIN=openssl
+          if openssl version 2>/dev/null | grep -qi LibreSSL; then
+            echo "using system LibreSSL (legacy-compatible by default)"
+          else
+            for c in /opt/homebrew/opt/openssl@3/bin/openssl /usr/local/opt/openssl@3/bin/openssl /usr/local/bin/openssl; do
+              if [ -x "$c" ] && "$c" pkcs12 -help 2>&1 | grep -q -- -legacy; then OPENSSL_BIN="$c"; break; fi
+            done
+            echo "using $OPENSSL_BIN"
+          fi
+          "$OPENSSL_BIN" pkcs12 -export -legacy \
+            -inkey /tmp/dist.key -in /tmp/dist.pem -out /tmp/dist.p12 \
+            -passout pass:"$KEYCHAIN_PASSWORD" 2>/dev/null || \
+          "$OPENSSL_BIN" pkcs12 -export \
+            -inkey /tmp/dist.key -in /tmp/dist.pem -out /tmp/dist.p12 \
             -passout pass:"$KEYCHAIN_PASSWORD"
+
           security create-keychain -p "$KEYCHAIN_PASSWORD" build.keychain
-          security import /tmp/dist.p12 -k build.keychain -P "$KEYCHAIN_PASSWORD" -T /usr/bin/codesign
+          security import /tmp/dist.p12 -k build.keychain -P "$KEYCHAIN_PASSWORD" -T /usr/bin/codesign \
+            || { echo "p12 import failed; falling back to PEM cert+key import"
+                 security import /tmp/dist.pem -k build.keychain
+                 security import /tmp/dist.key -k build.keychain -P ""; }
           security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASSWORD" build.keychain
           security list-keychain -d user -s build.keychain login.keychain
+          security find-identity -v -p codesigning build.keychain || true
 
       - name: Build release (TestFlight)
         run: |
