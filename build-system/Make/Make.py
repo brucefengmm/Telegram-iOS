@@ -254,6 +254,9 @@ class BazelCommandLine:
         combined_arguments += self.common_debug_args
         combined_arguments += self.get_define_arguments()
 
+        if self.disable_provisioning_profiles:
+            combined_arguments += ['--//Telegram:disableProvisioningProfiles']
+
         if self.remote_cache is not None:
             combined_arguments += [
                 '--remote_cache={}'.format(self.remote_cache),
@@ -530,6 +533,9 @@ def generate_project(bazel, arguments):
     elif arguments.cacheHost is not None:
         bazel_command_line.add_remote_cache(arguments.cacheHost)
 
+    if getattr(arguments, 'disableProvisioningProfiles', False):
+        bazel_command_line.set_disable_provisioning_profiles()
+
     bazel_command_line.set_continue_on_error(arguments.continueOnError)
 
     resolve_configuration(
@@ -554,7 +560,10 @@ def generate_project(bazel, arguments):
     if arguments.projectIncludeRelease is not None:
         project_include_release = arguments.projectIncludeRelease
     if arguments.xcodeManagedCodesigning is not None and arguments.xcodeManagedCodesigning == True:
-        disable_extensions = True
+        # Local personal-build change: keep extensions in the generated project so that
+        # Xcode's automatic signing (-allowProvisioningUpdates) creates profiles for them too.
+        # Upstream disables extensions here because the official team signs via match.
+        pass
     if arguments.generateDsym is not None:
         generate_dsym = arguments.generateDsym
     if arguments.target is not None:
@@ -651,6 +660,8 @@ def build(bazel, arguments):
     )
 
     bazel_command_line.set_configuration(arguments.configuration)
+    if getattr(arguments, 'disableProvisioningProfiles', False):
+        bazel_command_line.set_disable_provisioning_profiles()
     if arguments.embedWatchApp:
         if arguments.configuration in ('debug_arm64', 'release_arm64'):
             if arguments.watchApiId is None or arguments.watchApiHash is None:
@@ -1092,6 +1103,14 @@ if __name__ == '__main__':
         type=int,
         help='Build number.',
         metavar='number'
+    )
+    buildParser.add_argument(
+        '--disableProvisioningProfiles',
+        action='store_true',
+        default=False,
+        help='''
+            Build for the simulator without provisioning profiles (no codesigning identities needed).
+        '''
     )
     add_project_and_build_common_arguments(buildParser)
     buildParser.add_argument(

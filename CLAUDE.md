@@ -7,6 +7,8 @@ are read; "Subsystem guides" below lists them. **Put a new subsystem's notes the
 
 ## Build
 
+**This checkout is Bruce's personal fork with local overrides — build with `build-system/personal-configuration.json`, never with `appstore-configuration.json`.** The appstore config is upstream's: it bakes in the `ph.telegra.Telegraph` bundle id and team `C67CF9S4VU`, neither of which exists here (Bruce's phone runs a self-built Telegram under `com.sweetpt.Telegram`, team `D7A8G8U3NT`; device-build details in "Device builds on this machine" below). Before invoking any build, check `build-system/*configuration*.json` and the existing signing artifacts (`~/Library/Developer/Xcode/UserData/Provisioning Profiles`) — this exact mistake (appstore config → wrong bundle id/team → three failed signing rounds) already happened once; do not repeat it.
+
 The app is built using Bazel via the `Make.py` wrapper. There is no selective per-module build — the only supported invocation builds the full `Telegram/Telegram` target.
 
 **Command:**
@@ -22,7 +24,31 @@ python3 build-system/Make/Make.py --overrideXcodeVersion \
 
 Add `--continueOnError` after `build` (forwards to bazel's `--keep_going`) when verifying changes that may surface errors in many files at once — it lets the full set of errors land in one pass instead of stopping at the first failing target.
 
-The build needs `TELEGRAM_CODESIGNING_GIT_PASSWORD` in the environment. It is set in `~/.zshrc` but Claude Code's bash tool does NOT source shell config by default. Prefix build commands with `source ~/.zshrc 2>/dev/null;` to pick it up.
+The git-codesigning path (`--gitCodesigningRepository` + `TELEGRAM_CODESIGNING_GIT_PASSWORD`) is upstream's and does **not** work here — the password is not in `~/.zshrc` on this machine (the sentence above claiming it is was upstream text, verified false) and Bruce has no access to that match repo. Use `personal-configuration.json` + `--xcodeManagedCodesigning` as described in "Device builds on this machine" below.
+
+### Device builds on this machine (Bruce) — use `personal-configuration.json`
+
+The git-codesigning command above is upstream's and does **not** work here: `~/.zshrc` has no
+`TELEGRAM_CODESIGNING_GIT_PASSWORD` and Bruce has no access to that match repo. Bruce's device builds use
+**`build-system/personal-configuration.json`** — their own config, not the appstore one:
+
+- bundle_id `com.sweetpt.Telegram` (the phone already runs a self-built Telegram under this id; a device build
+  replaces it in place and keeps its data), team_id **`D7A8G8U3NT`** (Shenzhen Hongshu Technology; the keychain's
+  only development identity, `Apple Development: meimiao feng`, belongs to this team).
+- Do **not** pass `--disableProvisioningProfiles` for a device build (rules_apple refuses device targets without a
+  provisioning profile; the flag is for simulator builds only). Xcode automatic signing keeps a full set of
+  `iOS Team Provisioning Profile: com.sweetpt.Telegram*` profiles in `~/Library/Developer/Xcode/UserData/Provisioning
+  Profiles`, which is exactly what the bazel provisioning-profile finder looks for under this config.
+- Device: **"Bruce iPhone18 pro"**, UDID `00008160-0014284A22980036` (iPhone 18 Pro Max, paired over cable).
+- Workflow:
+  1. `Make.py --overrideXcodeVersion --cacheDir ~/telegram-bazel-cache generateProject --configurationPath
+     build-system/personal-configuration.json --xcodeManagedCodesigning`
+  2. `xcodebuild -project Telegram/Telegram.xcodeproj -scheme Telegram -configuration Debug
+     -destination 'id=00008160-0014284A22980036' -allowProvisioningUpdates build`
+  3. Install with `xcrun devicectl device install app --device 00008160-0014284A22980036 <DerivedData
+     .../Build/Products/Debug-iphoneos/Telegram.app>` and launch with `xcrun devicectl device process launch`.
+- Simulator builds don't need signing material: pass `--disableProvisioningProfiles` to `build` (wired into the
+  build parser in `build-system/Make/Make.py` on this machine; upstream only has it on `generateProject`).
 
 **Running tests.** `Make.py test` runs Bazel tests (same config + codesigning as `build`, forced `debug_sim_arm64`), iOS
 and host (macOS) tests in one bazel run that builds only tests and runs every one even after another failed. With no

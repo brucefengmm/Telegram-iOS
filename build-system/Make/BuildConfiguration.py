@@ -330,7 +330,10 @@ class XcodeManagedCodesigningSource(CodesigningSource):
         pass
 
     def resolve_aps_environment(self):
-        return ""
+        # Local personal-build change: request the development aps-environment entitlement
+        # so the app binary asks for push notifications; Xcode's automatic signing enables
+        # the Push Notifications capability on the App ID to match.
+        return "development"
 
     def use_xcode_managed_codesigning(self):
         return True
