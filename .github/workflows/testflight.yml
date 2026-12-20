@@ -45,11 +45,19 @@ jobs:
       - name: Free runner disk (simulator runtime images + spare Xcode versions + toolchains)
         run: |
           df -h /
-          # 1. Simulator runtime images: 21G in CoreSimulator/Images (simctl runtime list
-          #    reports them as unregistered, so plain rm is the only way). A device build
-          #    never touches simulators.
+          echo "--- mounted CoreSimulator volumes (must unmount before deleting images):"
+          mount | grep -i coresimulator || echo "none mounted"
+
+          # 1. Simulator runtime images: ~21G in CoreSimulator/Images (cryptex dmgs).
+          #    A device build never touches simulators.
           sudo du -sh /Library/Developer/CoreSimulator/Images 2>/dev/null || true
-          sudo rm -rf "/Library/Developer/CoreSimulator/Images" 2>/dev/null || true
+          for v in $(mount | grep -i "CoreSimulator/Volumes\|CoreSimulator/Images" | awk '{print $3}'); do
+            echo "unmounting $v"
+            sudo umount -f "$v" 2>/dev/null || sudo diskutil unmount force "$v" 2>/dev/null || true
+          done
+          sudo rm -rf "/Library/Developer/CoreSimulator/Images" "/Library/Developer/CoreSimulator/Volumes" 2>/dev/null || true
+          sudo rm -rf ~/Library/Developer/CoreSimulator 2>/dev/null || true
+
           # 2. Spare REAL Xcode versions (3.3-3.4G each). Do NOT delete the Xcode_27.3*
           #    symlinks or the real Xcode_27.3_Release_Candidate.app — deleting those
           #    breaks xcode-select (run #10 lesson: bazel fell back to CommandLineTools).
@@ -59,13 +67,14 @@ jobs:
           done
           sudo xcode-select -s /Applications/Xcode_27.3.app
           echo "developer_dir: $(xcode-select -p)"
+
           # 3. Preinstalled toolchains irrelevant to this build.
           sudo rm -rf /usr/local/.ghcup /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL "$HOME/.dotnet" 2>/dev/null || true
           df -h /
           avail=$(df -k / | awk 'NR==2 {print $4}')
           echo "available: ${avail}K"
           if [ "${avail:-0}" -lt 70000000 ]; then
-            echo "::error::insufficient disk: ${avail}K free — the release build needs ~50G; aborting instead of burning 3 hours"
+            echo "::error::insufficient disk after cleanup: ${avail}K free — need ~70G for the release build; aborting instead of burning 3 hours"
             exit 1
           fi
 
