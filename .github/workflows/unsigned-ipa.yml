@@ -1,0 +1,174 @@
+name: Unsigned IPA (AyuGram-style cloud build)
+
+on:
+  workflow_dispatch:
+  schedule:
+    # 每月 1 日 UTC 02:00（北京 10:00）自动产出一个最新未签名 IPA
+    - cron: '0 2 1 * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: unsigned-ipa
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Unsigned IPA (release_arm64)
+    runs-on: xcode-27
+    timeout-minutes: 360
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
+    steps:
+      - name: Checkout (personal branch, submodules)
+        uses: actions/checkout@v4
+        with:
+          ref: personal
+          submodules: recursive
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Select the Xcode pinned in versions.json
+        run: |
+          set -euo pipefail
+          XCODE_VERSION="$(python3 -c 'import json; print(json.load(open("versions.json"))["xcode"])')"
+          DEVELOPER_DIR="/Applications/Xcode_${XCODE_VERSION}.app/Contents/Developer"
+          if [[ ! -d "$DEVELOPER_DIR" ]]; then
+            echo "::error::Required Xcode ${XCODE_VERSION} is not installed on this runner"
+            find /Applications -maxdepth 1 -name 'Xcode*.app' -print
+            exit 1
+          fi
+          sudo xcode-select --switch "$DEVELOPER_DIR"
+          echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          df -h /
+
+      # The xcode-27 image ships other Xcodes, simulator runtime images (21G) and
+      # SDKs the device build never uses. Without the space, previous runs were
+      # jetsam-killed at the tail signing phase (runs #4/#16/#18).
+      - name: Free runner disk (simulator runtime images + spare Xcode versions + toolchains)
+        run: |
+          set -uo pipefail
+          df -h /
+          # Simulator runtime images: ~21G in CoreSimulator/Images. simctl runtime list
+          # reports none registered, so plain rm is the only way. A device build never
+          # touches simulators.
+          sudo du -sh /Library/Developer/CoreSimulator/Images 2>/dev/null || true
+          sudo rm -rf "/Library/Developer/CoreSimulator/Images" "/Library/Developer/CoreSimulator/Volumes" 2>/dev/null || true
+          sudo rm -rf "$HOME/Library/Developer/CoreSimulator" 2>/dev/null || true
+          # Spare REAL Xcode versions (3.3-3.4G each). Keep the pinned Xcode_27.3.app
+          # symlink chain and the real Xcode_27.3_Release_Candidate.app it points to.
+          sudo xcode-select -s /Applications/Xcode_27.3.app
+          for x in /Applications/Xcode_27.app /Applications/Xcode_27.1.app /Applications/Xcode_27.2.app; do
+            sudo rm -rf "$x" 2>/dev/null || true
+          done
+          sudo xcode-select -s /Applications/Xcode_27.3.app
+          # Preinstalled toolchains irrelevant to this build.
+          sudo rm -rf /usr/local/.ghcup /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL "$HOME/.dotnet" 2>/dev/null || true
+          df -h /
+          avail=$(df -k / | awk 'NR==2 {print $4}')
+          echo "available: ${avail}K"
+          if [ "${avail:-0}" -lt 70000000 ]; then
+            echo "::error::insufficient disk after cleanup: ${avail}K free — the release build needs ~50G; aborting instead of burning 3 hours"
+            exit 1
+          fi
+
+      # Xcode 26 and later ship the Metal compiler as a separate component; the
+      # shaders need it. The downloaded toolchain mounts asynchronously — wait for it.
+      - name: Install the Metal toolchain
+        run: |
+          set -euo pipefail
+          if ! xcrun metal --version >/dev/null 2>&1; then
+            xcodebuild -downloadComponent MetalToolchain
+          fi
+          for attempt in $(seq 1 60); do
+            if xcrun metal --version >/dev/null 2>&1; then
+              echo "metal toolchain ready"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::The Metal toolchain did not become available"
+          exit 1
+
+      - name: Patch rules_apple for unsigned CI (skips profile embedding)
+        run: python3 build-system/personal/patch-rules-apple.py patch
+
+      - name: Inject unsigned-CI bazelrc
+        run: |
+          set -euo pipefail
+          cat >> .bazelrc <<'BAZELRC'
+
+# ---- Temporary unsigned-CI settings (appended by .github/workflows/unsigned-ipa.yml) ----
+# Make.py clears PATH before invoking Bazel; genrules need Homebrew tools for
+# TDLib's CMake launchers.
+build --action_env=PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+# Upstream Telegram/BUILD flag: drop every provisioning_profile reference.
+build --//Telegram:disableProvisioningProfiles=true
+# Pinned rules_apple (patched above at CI runtime): skip profile embedding.
+build --features=disable_legacy_signing
+build --jobs=2
+build --worker_max_instances=SwiftCompile=1
+# A module with many warnings can exceed Bazel's 1 MB output cap, hiding its
+# compile errors from the log; rules_swift applies its copt after target copts,
+# so this wins over submodules' -warnings-as-errors (Bazel 9 has no --swiftcopt).
+build --@build_bazel_rules_swift//swift:copt=-no-warnings-as-errors
+BAZELRC
+
+      - name: Generate project (Make.py smoke test)
+        run: |
+          python3 build-system/Make/Make.py --overrideXcodeVersion \
+            generateProject \
+            --configurationPath build-system/personal-configuration.json \
+            --xcodeManagedCodesigning \
+            --disableProvisioningProfiles \
+            --buildNumber=${{ github.run_number }}
+
+      - name: Build unsigned IPA (release_arm64)
+        run: |
+          python3 build-system/Make/Make.py --overrideXcodeVersion \
+            build \
+            --configurationPath build-system/personal-configuration.json \
+            --xcodeManagedCodesigning \
+            --buildNumber=${{ github.run_number }} \
+            --configuration=release_arm64 \
+            --continueOnError
+
+      - name: Locate and stage the IPA
+        run: |
+          set -euo pipefail
+          test -s bazel-bin/Telegram/Telegram.ipa || { echo "::error::Telegram.ipa missing"; exit 1; }
+          mkdir -p artifacts
+          cp bazel-bin/Telegram/Telegram.ipa artifacts/Telegram-personal-unsigned.ipa
+          python3 - <<'PY'
+          import hashlib, json, os
+          ipa = 'artifacts/Telegram-personal-unsigned.ipa'
+          manifest = {
+              'build_number': os.environ.get('GITHUB_RUN_NUMBER'),
+              'sha256': hashlib.sha256(open(ipa, 'rb').read()).hexdigest(),
+              'size': os.path.getsize(ipa),
+              'status': 'success',
+          }
+          json.dump(manifest, open('artifacts/build-manifest.json', 'w'), indent=2)
+          print(json.dumps(manifest, indent=2))
+          PY
+
+      - name: Upload unsigned IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: telegram-personal-unsigned-${{ github.run_number }}
+          path: |
+            artifacts/Telegram-personal-unsigned.ipa
+            artifacts/build-manifest.json
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Restore rules_apple
+        if: ${{ always() }}
+        run: python3 build-system/personal/patch-rules-apple.py restore
+
+      - name: Restore .bazelrc
+        if: ${{ always() }}
+        run: git checkout -- .bazelrc || true
