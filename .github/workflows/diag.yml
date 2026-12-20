@@ -1,0 +1,27 @@
+name: Disk diagnostics (no build)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  diag:
+    runs-on: xcode-27
+    timeout-minutes: 20
+    steps:
+      - run: |
+          echo "=== disk overall ==="
+          df -h /
+          echo "=== top-level directories by size ==="
+          sudo du -h -d 2 -x / 2>/dev/null | sort -rh | head -25
+          echo "=== /Applications/Xcode*.app ==="
+          du -sh /Applications/Xcode*.app 2>/dev/null
+          echo "=== CoreSimulator dirs ==="
+          sudo du -sh /Library/Developer/CoreSimulator/* ~/Library/Developer/CoreSimulator/* 2>/dev/null
+          echo "=== simctl runtime list (human) ==="
+          xcrun simctl runtime list 2>&1 | head -30
+          echo "=== simctl runtime list -j (raw) ==="
+          xcrun simctl runtime list -j 2>&1 | head -5
+          echo "=== platforms inside Xcode ==="
+          du -sh /Applications/Xcode_27.3.app/Contents/Developer/Platforms/* 2>/dev/null
+          echo "=== DerivedData/other caches ==="
+          sudo du -sh ~/Library/Developer/* /Library/Developer/* 2>/dev/null | sort -rh | head -10
