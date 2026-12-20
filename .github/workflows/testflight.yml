@@ -59,8 +59,8 @@ jobs:
           df -h /
           avail=$(df -k / | awk 'NR==2 {print $4}')
           echo "available: ${avail}K"
-          if [ "${avail:-0}" -lt 100000000 ]; then
-            echo "::error::insufficient disk: ${avail}K free — the release build needs ~100G; aborting instead of burning 3 hours"
+          if [ "${avail:-0}" -lt 70000000 ]; then
+            echo "::error::insufficient disk: ${avail}K free — the release build needs ~50G; aborting instead of burning 3 hours"
             exit 1
           fi
 
