@@ -84,16 +84,19 @@ jobs:
       - name: Build release (TestFlight)
         run: |
           # No --cacheDir: the disk cache doubles storage on a size-constrained runner and
-          # is useless across ephemeral runs. --jobs=2 caps concurrency: with jobs=3 the tail
-          # ProcessAndSign phase still OOM-killed codesign (SIGKILL 9 on Widget/IntentsExtension,
-          # 3 consecutive failures on 2026-12-19, xcode-27-arm64 = 3 vCPU / 7 GB).
+          # is useless across ephemeral runs.
+          # --bazelArguments is a MAIN-parser option: it must come BEFORE the `build`
+          # subcommand, otherwise argparse rejects it ("unrecognized arguments").
+          # --jobs=2 caps concurrency: with jobs=3 the tail ProcessAndSign phase still
+          # OOM-killed codesign (SIGKILL 9 on Widget/IntentsExtension, 2026-12-19,
+          # xcode-27-arm64 = 3 vCPU / 7 GB).
           python3 build-system/Make/Make.py --overrideXcodeVersion \
+            --bazelArguments="--jobs=2" \
             build \
             --configurationPath build-system/personal-tf-configuration.json \
             --codesigningInformationPath "$HOME/telegram-codesigning/profiles-appstore" \
             --buildNumber=${{ github.run_number }} \
-            --configuration=release_arm64 \
-            --bazelArguments="--jobs=2"
+            --configuration=release_arm64
 
       - name: Upload to TestFlight
         run: |
