@@ -39,6 +39,9 @@ jobs:
       - name: Write distribution private key
         run: printf '%s\n' "${{ secrets.DIST_KEY_PEM }}" > /tmp/dist.key
 
+      - name: Cap build concurrency (3 vCPU / 7 GB runner OOM-killed parallel signing last time)
+        run: echo "build --jobs=2" >> .bazelrc
+
       - name: Free runner disk (preinstalled toolchains we do not need)
         run: |
           df -h /
@@ -85,13 +88,10 @@ jobs:
         run: |
           # No --cacheDir: the disk cache doubles storage on a size-constrained runner and
           # is useless across ephemeral runs.
-          # --bazelArguments is a MAIN-parser option: it must come BEFORE the `build`
-          # subcommand, otherwise argparse rejects it ("unrecognized arguments").
-          # --jobs=2 caps concurrency: with jobs=3 the tail ProcessAndSign phase still
-          # OOM-killed codesign (SIGKILL 9 on Widget/IntentsExtension, 2026-12-19,
-          # xcode-27-arm64 = 3 vCPU / 7 GB).
+          # Concurrency is capped via .bazelrc ("build --jobs=2", see the step above).
+          # NOTE: Make.py's --bazelArguments is dead code — parsed but never consumed —
+          # so it must NOT be relied on for concurrency control.
           python3 build-system/Make/Make.py --overrideXcodeVersion \
-            --bazelArguments="--jobs=2" \
             build \
             --configurationPath build-system/personal-tf-configuration.json \
             --codesigningInformationPath "$HOME/telegram-codesigning/profiles-appstore" \
