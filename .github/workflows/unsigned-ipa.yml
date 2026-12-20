@@ -99,23 +99,22 @@ jobs:
       - name: Inject unsigned-CI bazelrc
         run: |
           set -euo pipefail
-          cat >> .bazelrc <<'BAZELRC'
-
-# ---- Temporary unsigned-CI settings (appended by .github/workflows/unsigned-ipa.yml) ----
-# Make.py clears PATH before invoking Bazel; genrules need Homebrew tools for
-# TDLib's CMake launchers.
-build --action_env=PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
-# Upstream Telegram/BUILD flag: drop every provisioning_profile reference.
-build --//Telegram:disableProvisioningProfiles=true
-# Pinned rules_apple (patched above at CI runtime): skip profile embedding.
-build --features=disable_legacy_signing
-build --jobs=2
-build --worker_max_instances=SwiftCompile=1
-# A module with many warnings can exceed Bazel's 1 MB output cap, hiding its
-# compile errors from the log; rules_swift applies its copt after target copts,
-# so this wins over submodules' -warnings-as-errors (Bazel 9 has no --swiftcopt).
-build --@build_bazel_rules_swift//swift:copt=-no-warnings-as-errors
-BAZELRC
+          {
+            echo '# ---- Temporary unsigned-CI settings (appended by .github/workflows/unsigned-ipa.yml) ----'
+            echo '# Make.py clears PATH before invoking Bazel; genrules need Homebrew tools for'
+            echo "# TDLib's CMake launchers."
+            echo 'build --action_env=PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin'
+            echo '# Upstream Telegram/BUILD flag: drop every provisioning_profile reference.'
+            echo 'build --//Telegram:disableProvisioningProfiles=true'
+            echo '# Pinned rules_apple (patched above at CI runtime): skip profile embedding.'
+            echo 'build --features=disable_legacy_signing'
+            echo 'build --jobs=2'
+            echo 'build --worker_max_instances=SwiftCompile=1'
+            echo '# A module with many warnings can exceed Bazel 1 MB output cap, hiding its'
+            echo '# compile errors from the log; rules_swift applies its copt after a target copt,'
+            echo '# so this wins over submodules -warnings-as-errors (Bazel 9 has no --swiftcopt).'
+            echo 'build --@build_bazel_rules_swift//swift:copt=-no-warnings-as-errors'
+          } >> .bazelrc
 
       - name: Generate project (Make.py smoke test)
         run: |
