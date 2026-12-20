@@ -39,6 +39,12 @@ jobs:
       - name: Write distribution private key
         run: printf '%s\n' "${{ secrets.DIST_KEY_PEM }}" > /tmp/dist.key
 
+      - name: Free runner disk (preinstalled toolchains we do not need)
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/.ghcup /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL "$HOME/.dotnet" 2>/dev/null || true
+          df -h /
+
       - name: Regenerate distribution profiles
         run: node build-system/personal/tf-profiles.mjs
 
@@ -77,12 +83,16 @@ jobs:
 
       - name: Build release (TestFlight)
         run: |
+          # No --cacheDir: the disk cache doubles storage on a size-constrained runner and
+          # is useless across ephemeral runs. --jobs=3 caps concurrency so the tail
+          # ProcessAndSign phase does not exhaust runner memory (SIGKILLed codesign last time).
           python3 build-system/Make/Make.py --overrideXcodeVersion \
-            --cacheDir "$HOME/telegram-bazel-cache" build \
+            build \
             --configurationPath build-system/personal-tf-configuration.json \
             --codesigningInformationPath "$HOME/telegram-codesigning/profiles-appstore" \
             --buildNumber=${{ github.run_number }} \
-            --configuration=release_arm64
+            --configuration=release_arm64 \
+            --bazelArguments="--jobs=3"
 
       - name: Upload to TestFlight
         run: |
