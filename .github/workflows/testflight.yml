@@ -45,14 +45,22 @@ jobs:
       - name: Free runner disk (simulator runtimes + preinstalled toolchains)
         run: |
           df -h /
-          # Device builds need no simulators: the runtimes are tens of GB and the
-          # release build fills the rest of the small runner disk (jetsam SIGKILLed
-          # codesign at the tail on previous runs).
-          sudo rm -rf /Library/Developer/CoreSimulator/Profiles/Runtimes 2>/dev/null || true
-          sudo rm -rf ~/Library/Developer/CoreSimulator 2>/dev/null || true
-          xcrun simctl runtime list 2>/dev/null || true
+          # Simulator runtimes live as disk images (xcode-27 image ships iOS/tvOS/
+          # watchOS/visionOS runtimes — tens of GB) and a device build never touches
+          # them. Deleting properly freed the previous run's disk exhaustion.
+          for id in $(xcrun simctl runtime list -j 2>/dev/null | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{try{for(const r of JSON.parse(s))console.log(r.runtimeIdentifier)}catch(e){}})"); do
+            echo "deleting simulator runtime $id"
+            sudo xcrun simctl runtime delete "$id" 2>/dev/null || true
+          done
+          sudo rm -rf "/Library/Developer/CoreSimulator/Images" "/Library/Developer/CoreSimulator/Profiles/Runtimes" "$HOME/Library/Developer/CoreSimulator" 2>/dev/null || true
           sudo rm -rf /usr/local/.ghcup /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL "$HOME/.dotnet" 2>/dev/null || true
           df -h /
+          avail=$(df -k / | awk 'NR==2 {print $4}')
+          echo "available: ${avail}K"
+          if [ "${avail:-0}" -lt 100000000 ]; then
+            echo "::error::insufficient disk: ${avail}K free — the release build needs ~100G; aborting instead of burning 3 hours"
+            exit 1
+          fi
 
       - name: Regenerate distribution profiles
         run: node build-system/personal/tf-profiles.mjs
