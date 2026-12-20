@@ -48,6 +48,16 @@ jobs:
           # them against the ram budget (--local_resources=ram=6144, bazel 9 syntax).
           echo "build --modify_execution_info=ProcessAndSign=+resources:ram:6000" >> .bazelrc
           echo "build --local_resources=ram=6144" >> .bazelrc
+          # Baseline memory caps — runs #17/#18 showed that even a SINGLE serialized
+          # signing action gets jetsam-killed, so the bazel server JVM and the Swift
+          # workers themselves must give memory back:
+          #  - all persistent workers combined: 2 GB (bazel restarts the fattest worker)
+          #  - single worker: 1 GB
+          #  - bazel server JVM heap: 1 GB via JAVA_TOOL_OPTIONS (picked up at startup,
+          #    visible as "Picked up JAVA_TOOL_OPTIONS" in the build log)
+          echo "common --experimental_total_worker_memory_limit_mb=2048" >> .bazelrc
+          echo "common --experimental_worker_memory_limit_mb=1024" >> .bazelrc
+          echo "JAVA_TOOL_OPTIONS=-Xmx1g" >> "$GITHUB_ENV"
 
       - name: Free runner disk (simulator runtime images + spare Xcode versions + toolchains)
         run: |
