@@ -42,9 +42,15 @@ jobs:
       - name: Cap build concurrency (3 vCPU / 7 GB runner OOM-killed parallel signing last time)
         run: echo "build --jobs=2" >> .bazelrc
 
-      - name: Free runner disk (preinstalled toolchains we do not need)
+      - name: Free runner disk (simulator runtimes + preinstalled toolchains)
         run: |
           df -h /
+          # Device builds need no simulators: the runtimes are tens of GB and the
+          # release build fills the rest of the small runner disk (jetsam SIGKILLed
+          # codesign at the tail on previous runs).
+          sudo rm -rf /Library/Developer/CoreSimulator/Profiles/Runtimes 2>/dev/null || true
+          sudo rm -rf ~/Library/Developer/CoreSimulator 2>/dev/null || true
+          xcrun simctl runtime list 2>/dev/null || true
           sudo rm -rf /usr/local/.ghcup /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL "$HOME/.dotnet" 2>/dev/null || true
           df -h /
 
