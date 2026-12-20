@@ -68,6 +68,23 @@ jobs:
           sudo xcode-select -s /Applications/Xcode_27.3.app
           echo "developer_dir: $(xcode-select -p)"
 
+          # 3. Repair the generic /Applications/Xcode.app symlink if our deletions broke
+          #    it — dav1d's checked-in crossfile hardcodes
+          #    /Applications/Xcode.app/.../iPhoneOS.sdk as its sysroot.
+          if [ ! -d "/Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk" ]; then
+            echo "repairing broken /Applications/Xcode.app -> Xcode_27.3.app"
+            sudo rm -rf /Applications/Xcode.app 2>/dev/null || true
+            sudo ln -sfn /Applications/Xcode_27.3.app /Applications/Xcode.app
+          fi
+          sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+          echo "developer_dir: $(xcode-select -p)"
+          sdk_path=$(xcrun --sdk iphoneos --show-sdk-path 2>/dev/null)
+          echo "iphoneos sdk: $sdk_path"
+          if [ ! -d "$sdk_path" ]; then
+            echo "::error::iPhoneOS SDK still missing after repair — aborting"
+            exit 1
+          fi
+
           # 3. Preinstalled toolchains irrelevant to this build.
           sudo rm -rf /usr/local/.ghcup /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL "$HOME/.dotnet" 2>/dev/null || true
           df -h /
