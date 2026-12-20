@@ -42,17 +42,19 @@ jobs:
       - name: Cap build concurrency (3 vCPU / 7 GB runner OOM-killed parallel signing last time)
         run: echo "build --jobs=2" >> .bazelrc
 
-      - name: Free runner disk (simulator runtimes + preinstalled toolchains)
+      - name: Free runner disk (simulator runtime images + spare Xcode versions + toolchains)
         run: |
           df -h /
-          # Simulator runtimes live as disk images (xcode-27 image ships iOS/tvOS/
-          # watchOS/visionOS runtimes — tens of GB) and a device build never touches
-          # them. Deleting properly freed the previous run's disk exhaustion.
-          for id in $(xcrun simctl runtime list -j 2>/dev/null | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{try{for(const r of JSON.parse(s))console.log(r.runtimeIdentifier)}catch(e){}})"); do
-            echo "deleting simulator runtime $id"
-            sudo xcrun simctl runtime delete "$id" 2>/dev/null || true
+          # 1. Simulator runtime images: 21G in CoreSimulator/Images (simctl runtime list
+          #    reports them as unregistered, so plain rm is the only way). A device build
+          #    never touches simulators.
+          sudo du -sh /Library/Developer/CoreSimulator/Images 2>/dev/null || true
+          sudo rm -rf "/Library/Developer/CoreSimulator/Images" 2>/dev/null || true
+          # 2. Spare Xcode versions (only Xcode_27.3 / Xcode_27.3_Release_Candidate is used).
+          for x in /Applications/Xcode_27.app /Applications/Xcode_27.0.0.app /Applications/Xcode_27.0.app /Applications/Xcode_27.1.0.app /Applications/Xcode_27.1.app /Applications/Xcode_27.2.0.app /Applications/Xcode_27.2.app /Applications/Xcode_27.3.0.app; do
+            sudo rm -rf "$x" 2>/dev/null || true
           done
-          sudo rm -rf "/Library/Developer/CoreSimulator/Images" "/Library/Developer/CoreSimulator/Profiles/Runtimes" "$HOME/Library/Developer/CoreSimulator" 2>/dev/null || true
+          # 3. Preinstalled toolchains irrelevant to this build.
           sudo rm -rf /usr/local/.ghcup /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL "$HOME/.dotnet" 2>/dev/null || true
           df -h /
           avail=$(df -k / | awk 'NR==2 {print $4}')
