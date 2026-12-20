@@ -50,10 +50,15 @@ jobs:
           #    never touches simulators.
           sudo du -sh /Library/Developer/CoreSimulator/Images 2>/dev/null || true
           sudo rm -rf "/Library/Developer/CoreSimulator/Images" 2>/dev/null || true
-          # 2. Spare Xcode versions (only Xcode_27.3 / Xcode_27.3_Release_Candidate is used).
-          for x in /Applications/Xcode_27.app /Applications/Xcode_27.0.0.app /Applications/Xcode_27.0.app /Applications/Xcode_27.1.0.app /Applications/Xcode_27.1.app /Applications/Xcode_27.2.0.app /Applications/Xcode_27.2.app /Applications/Xcode_27.3.0.app; do
+          # 2. Spare REAL Xcode versions (3.3-3.4G each). Do NOT delete the Xcode_27.3*
+          #    symlinks or the real Xcode_27.3_Release_Candidate.app — deleting those
+          #    breaks xcode-select (run #10 lesson: bazel fell back to CommandLineTools).
+          sudo xcode-select -s /Applications/Xcode_27.3.app
+          for x in /Applications/Xcode_27.app /Applications/Xcode_27.1.app /Applications/Xcode_27.2.app; do
             sudo rm -rf "$x" 2>/dev/null || true
           done
+          sudo xcode-select -s /Applications/Xcode_27.3.app
+          echo "developer_dir: $(xcode-select -p)"
           # 3. Preinstalled toolchains irrelevant to this build.
           sudo rm -rf /usr/local/.ghcup /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL "$HOME/.dotnet" 2>/dev/null || true
           df -h /
