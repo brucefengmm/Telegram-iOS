@@ -105,6 +105,11 @@ jobs:
           security list-keychain -d user -s build.keychain login.keychain
           security find-identity -v -p codesigning build.keychain || true
 
+      - name: Install Metal toolchain (Xcode 26+ ships it as a separate component)
+        run: |
+          xcodebuild -downloadComponent MetalToolchain 2>&1 | tail -2
+          xcrun metal --version
+
       - name: Build release (TestFlight)
         run: |
           # No --cacheDir: the disk cache doubles storage on a size-constrained runner and
