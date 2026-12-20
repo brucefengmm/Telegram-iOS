@@ -40,7 +40,14 @@ jobs:
         run: printf '%s\n' "${{ secrets.DIST_KEY_PEM }}" > /tmp/dist.key
 
       - name: Cap build concurrency (3 vCPU / 7 GB runner OOM-killed parallel signing last time)
-        run: echo "build --jobs=2" >> .bazelrc
+        run: |
+          echo "build --jobs=2" >> .bazelrc
+          # The tail ProcessAndSign phase (extract + codesign of every appex/app) gets
+          # SIGKILLed by jetsam when run in parallel on this 7 GB runner (runs #4/#16).
+          # Declaring a 6 GB RAM requirement per signing action makes bazel serialize
+          # them against --local_ram_resources without slowing the compile phase.
+          echo "build --modify_execution_info=ProcessAndSign=+ram:6000" >> .bazelrc
+          echo "build --local_ram_resources=6144" >> .bazelrc
 
       - name: Free runner disk (simulator runtime images + spare Xcode versions + toolchains)
         run: |
