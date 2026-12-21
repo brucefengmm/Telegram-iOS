@@ -21,6 +21,14 @@ jobs:
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
     steps:
+      - name: Rewrite fork-relative submodule URLs (tgcalls uses ../tgcalls.git)
+        run: |
+          # The tgcalls submodule URL is relative (../tgcalls.git): on a fork checkout
+          # git resolves it against brucefengmm/ (where it does not exist). Pin both
+          # the relative form and the fork-resolved form to upstream.
+          git config --global url."https://github.com/TelegramMessenger/tgcalls.git".insteadOf "../tgcalls.git"
+          git config --global url."https://github.com/TelegramMessenger/tgcalls.git".insteadOf "https://github.com/brucefengmm/tgcalls.git"
+
       - name: Checkout (personal branch, submodules)
         uses: actions/checkout@v4
         with:
