@@ -104,12 +104,13 @@ bash build-system/personal/resign-install.sh /tmp/ipa-dl/Telegram-personal-unsig
   xcode-27-xlarge 付费机型（~$30/次，需 GitHub billing）或本地 Mac 编译上传（本地已验证能编出合格 IPA）
 - API 创建的第三张分发证书 X636RV88TG（私钥 /tmp/tf-dist.key，已失效/临时）——TestFlight 路线重启时重新创建即可
 
-## 八、当前状态与后续
+## 八、当前状态与后续（全部完成 ✅）
 
-**云构建闭环已全部验证**（触发 → 编译 → artifact → 下载 → 校验 → 重签）。剩余事项：
+**闭环已实测验证**（2026-12-21）：云构建 → 下载校验 → 重签 → devicectl 装机 → 手机上登录使用正常。
 
-1. **装机**：已重签的 IPA 在 `~/Downloads/Telegram-signed-20261221.ipa`，手机连 Mac 后执行第二节的
-   `devicectl device install app` 命令即可（覆盖已装 sideload 版，数据保留）
-2. **月度续期**：workflow 每月 1 日 UTC 02:00 自动构建；手机每月重签安装一次（第三节流程，约 10 分钟）
+1. **装机已完成**：Run 50729697034 的重签 IPA 已装上 Bruce iPhone 18 Pro 并实测可用
+   （有效期至 2027-12-03，由 Apple Development 证书决定；描述文件到 2027-12-19）
+2. **月度续期**：workflow 每月 1 日 UTC 02:00 自动构建新 unsigned IPA；每年 12 月前重签安装一次
+   即可（第三节流程，约 10 分钟，无 7 天限制——付费账号 + 开发证书 + 设备 UDID 注册）
 3. **想要 TestFlight（production 推送）**：用分发证书 + TF profile 重签 unsigned IPA → altool 上传
    （重签脚本需扩展：用 `~/telegram-codesigning/profiles-appstore/` 的分发 profile；该目录+脚本在 TF 流程暂停时已删，可从 git 历史恢复）
