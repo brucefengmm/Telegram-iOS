@@ -16,7 +16,6 @@ set -euo pipefail
 IPA=${1:?usage: resign-install.sh <unsigned.ipa> [device-udid]}
 UDID=${2:-}
 TEAM=D7A8G8U3NT
-BASE=cs.Telegram
 PROFILES=$HOME/telegram-codesigning/profiles
 IDENTITY=$(security find-identity -v -p codesigning | grep "Apple Development" | head -1 | awk '{print $2}')
 if [[ -z "$IDENTITY" ]]; then
@@ -30,6 +29,10 @@ trap 'rm -rf "$WORK"' EXIT
 unzip -q "$IPA" -d "$WORK"
 APP=$(find "$WORK/Payload" -maxdepth 1 -type d -name "*.app" | head -1)
 if [[ -z "$APP" ]]; then echo "ERROR: no .app in the ipa" >&2; exit 1; fi
+# Extension bundle ids are the main bundle id plus a suffix (".Share" etc.);
+# read the real one from the archive instead of assuming a prefix.
+MAIN_BID=$(defaults read "$APP/Info" CFBundleIdentifier)
+echo "main bundle id: $MAIN_BID"
 
 # profile lookup: bundle-id suffix → development profile file
 profile_for() {
@@ -79,8 +82,7 @@ sign_bundle() { # $1 = bundle directory, $2 = profile file ("" = no entitlements
 for appex in "$APP"/PlugIns/*.appex; do
   [[ -e "$appex" ]] || continue
   bid=$(defaults read "$appex/Info" CFBundleIdentifier 2>/dev/null || /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$appex/Info.plist" 2>/dev/null)
-  suffix=${bid#$TEAM.}
-  suffix=${suffix#$BASE}
+  suffix=${bid#"$MAIN_BID"}
   prof=$(profile_for "$suffix")
   [[ -n "$prof" && -f "$prof" ]] || { echo "ERROR: no profile for $bid" >&2; exit 1; }
   ent="$WORK/ent-$(basename "$appex").plist"
