@@ -80,6 +80,12 @@ jobs:
           sudo xcode-select -s /Applications/Xcode_27.3.app
           # Preinstalled toolchains irrelevant to this build.
           sudo rm -rf /usr/local/.ghcup /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL "$HOME/.dotnet" 2>/dev/null || true
+          # dav1d's device cross file (upstream package/crossfiles/arm64-iPhoneOS.meson)
+          # hardcodes /Applications/Xcode.app for isysroot and root, and
+          # build-dav1d-bazel.sh rewrites paths only for sim/macos. Without this name
+          # clang gets a nonexistent sysroot and dies on 'stdlib.h file not found'.
+          sudo ln -sfn /Applications/Xcode_27.3.app /Applications/Xcode.app
+          ls -l /Applications/Xcode.app
           df -h /
           avail=$(df -k / | awk 'NR==2 {print $4}')
           echo "available: ${avail}K"
