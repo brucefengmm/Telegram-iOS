@@ -109,8 +109,11 @@ echo "signed app: $(basename "$APP")"
 codesign -v "$APP" && echo "verify OK"
 
 # --- repack ---
+# Zip from $WORK so the archive has the standard Payload/<App>.app layout;
+# zipping inside Payload drops the top-level Payload/ and devicectl/idevice
+# refuse the result ("did not contain an application bundle").
 OUT="$WORK/Telegram-signed.ipa"
-(cd "$WORK/Payload" && zip -qr "$OUT" .)
+(cd "$WORK" && zip -qr "$OUT" Payload)
 SIGNED_IPA="$PWD/Telegram-signed-$(date +%Y%m%d).ipa"
 cp "$OUT" "$SIGNED_IPA"
 echo "signed ipa: $SIGNED_IPA"
