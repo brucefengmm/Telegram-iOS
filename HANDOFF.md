@@ -1,0 +1,83 @@
+# HANDOFF — Telegram Personal 云构建流水线（新会话从这里开始）
+
+> 本文档是会话交接文件。上一个会话完成了全部基础设施搭建与多轮修复，
+> 当前有一个云构建正在 GitHub Actions 上运行。按本文件的步骤继续即可。
+
+## 一、目标与现状（截至 2026-12-21 上午）
+
+**最终目标**：让 GitHub Actions 免费 runner（xcode-27 机型）自动编译 Telegram Personal
+（com.sweetpt.Telegram），产出可安装的 IPA，并建立长期自动续期机制。
+
+| 路线 | 状态 |
+|---|---|
+| 📱 iPhone 上已装的 sideload debug 版 | ✅ 已登录正常使用（TestFlight 材料 + dev 签名，2027-12 前有效） |
+| ☁️ AyuGram 式未签名 IPA 云构建 | ⏳ **进行中**：Run 50701077183（历史失败点已全部通过，正在磁盘清理阶段） |
+| 🧪 旧路线（串行签名 + 真分发证书 → TestFlight） | ❌ 已放弃：7GB runner 内存不够，尾部签名 3 次被 jetsam SIGKILL（串行化也无效） |
+
+## 二、当前正在跑的构建
+
+- Run: **50701077183**，workflow: `.github/workflows/unsigned-ipa.yml`
+- 查看：`gh run view 50701077183 -R brucefengmm/Telegram-iOS --json status,conclusion`
+- 已通过步骤：Checkout+子模块（tgcalls URL 改写修复生效）、Xcode 选择、磁盘清理进行中
+- 后续步骤：Metal 工具链 → rules_apple patch → .bazelrc 注入 → generateProject（冒烟）→ 编译（~3h）→ artifact
+
+## 三、构建成功后的操作
+
+```bash
+# 1. 下载未签名 IPA
+gh run download 50701077183 -R brucefengmm/Telegram-iOS \
+  -n telegram-personal-unsigned-<run_number> -D /tmp/ipa-dl
+# 2. 重签并装到自己手机（脚本已就绪：开发证书 + 7 个开发描述文件全在 Mac 上）
+bash build-system/personal/resign-install.sh /tmp/ipa-dl/Telegram-personal-unsigned.ipa \
+  00008160-0014284A22980036
+# 3. 朋友安装：把未签名 IPA 发给对方，对方用 Sideloadly/AltStore + 自己 Apple ID 自签
+#    （免费 7 天）；或把对方设备 UDID 用 API 注册进团队后重签分发（100 台/年）
+```
+
+## 四、长期机制（成功后建立）
+
+- workflow 已带 `schedule: 每月 1 日 UTC 02:00` 自动产出最新未签名 IPA（无需 TestFlight、无 90 天限制）
+- 自己手机更新：每月重签安装一次（脚本同上，10 分钟）
+- 想要 TestFlight（production 推送）：用分发证书 + TF profile 重签 unsigned IPA → altool 上传
+  （重签脚本需扩展：用 `~/telegram-codesigning/profiles-appstore/` 的分发 profile；该目录+脚本在 TF 流程暂停时已删，可从 git 历史恢复）
+
+## 五、关键文件与资产（全部已提交到 fork 的 personal/master 分支）
+
+| 文件 | 用途 |
+|---|---|
+| `.github/workflows/unsigned-ipa.yml` | AyuGram 式云构建工作流（含全部修复） |
+| `.github/workflows/testflight.yml` | 旧 TF 路线（免费机型不可行，留档） |
+| `.github/workflows/diag.yml` | runner 磁盘诊断工作流 |
+| `build-system/personal-configuration.json` | 个人构建配置（com.sweetpt.Telegram, team D7A8G8U3NT, api_id=8） |
+| `build-system/personal/patch-rules-apple.py` | rules_apple 运行时 patch/restore（profile 处理豁免） |
+| `build-system/personal/resign-install.sh` | 未签名 IPA 重签装机脚本 |
+| `PERSONAL-BUILD-NOTES.md` | 全程操作手册与历史 |
+| `~/telegram-codesigning/profiles/` | 7 个开发描述文件（2027-12 前有效） |
+| GitHub 仓库 | github.com/brucefengmm/Telegram-iOS（fork，分支 personal/master，已推送全部提交） |
+
+## 六、已修复的问题清单（勿重复踩坑）
+
+1. **fork 子模块 URL 404**：tgcalls 用相对 URL `../tgcalls.git` → fork 下解析为 brucefengmm/tgcalls（不存在）→
+   checkout 前注入 `git config --global url."https://github.com/TelegramMessenger/tgcalls.git".insteadOf ...`（相对+解析后两种形式都要）
+2. **runner 磁盘 190G 只剩 45G**：删模拟器运行时镜像 21G（`/Library/Developer/CoreSimulator/Images`，注意 simctl runtime list 显示为空但文件在）+ 6 个多余 Xcode（**只删真实目录，绝不可删 Xcode_27.3* 软链接**——删了 bazel 会回退到 CommandLineTools）+ 预装工具链
+3. **dav1d 硬编码 sysroot**：`arm64-iPhoneOS.meson` 硬编码 `/Applications/Xcode.app/...`——确保该路径存在（损坏时重建软链接到 Xcode_27.3.app）
+4. **Metal 工具链缺失**：Xcode 26+ 拆分独立组件 → `xcodebuild -downloadComponent MetalToolchain` + 轮询等待异步挂载
+5. **Make.py `--bazelArguments` 是死参数**（定义了但从未消费）→ 并发等限制用 `.bazelrc` 注入实现
+6. **尾部签名 jetsam SIGKILL（真分发签名路线）**：3 次实验（并行/jobs=2/串行化）均在同一点死亡 → 免费机型内存不够，**已放弃该路线**
+7. **Telegram 官方仓库的 fork：workflow_dispatch 触发要求工作流文件存在于默认分支** → `git push fork personal:master` 同步
+
+## 七、已放弃路线的原因记录（供决策参考）
+
+- **TestFlight 直接路线**（真分发签名 + Apple Distribution cert）：3 次在尾部签名阶段 codesign 被
+  jetsam SIGKILL（并行/jobs=2/串行签名三种配置均失败）→ 免费 runner 7GB 内存不够。恢复该路线需要：
+  xcode-27-xlarge 付费机型（~$30/次，需 GitHub billing）或本地 Mac 编译上传（本地已验证能编出合格 IPA）
+- API 创建的第三张分发证书 X636RV88TG（私钥 /tmp/tf-dist.key，已失效/临时）——TestFlight 路线重启时重新创建即可
+
+## 八、新会话第一步
+
+```bash
+gh run view 50701077183 -R brucefengmm/Telegram-iOS --json status,conclusion
+```
+- `in_progress` → 等待/按第三节操作
+- `completed + success` → 按第三节下载重签装机
+- `completed + failure` → `gh run view --log-failed 50701077183 -R brucefengmm/Telegram-iOS` 定位 → 修复 `.github/workflows/unsigned-ipa.yml` → 重触发
