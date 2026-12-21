@@ -3,35 +3,49 @@
 > 本文档是会话交接文件。上一个会话完成了全部基础设施搭建与多轮修复，
 > 当前有一个云构建正在 GitHub Actions 上运行。按本文件的步骤继续即可。
 
-## 一、目标与现状（截至 2026-12-21 上午）
+## 一、目标与现状（截至 2026-12-21 下午）
 
 **最终目标**：让 GitHub Actions 免费 runner（xcode-27 机型）自动编译 Telegram Personal
-（com.sweetpt.Telegram），产出可安装的 IPA，并建立长期自动续期机制。
+（com.sweetpt.Telegram），产出可安装的 IPA，并建立长期自动续期机制。**✅ 已达成**（首次成功 2026-12-21）。
 
 | 路线 | 状态 |
 |---|---|
-| 📱 iPhone 上已装的 sideload debug 版 | ✅ 已登录正常使用（TestFlight 材料 + dev 签名，2027-12 前有效） |
-| ☁️ AyuGram 式未签名 IPA 云构建 | ⏳ **进行中**：Run 50729697034（2026-12-21 12:40 重触发，dav1d sysroot 修复待验证） |
+| ☁️ AyuGram 式未签名 IPA 云构建 | ✅ **成功**：Run 50729697034 产出 artifact `telegram-personal-unsigned-5`（88 MB，sha256 已校验），已重签为可装 IPA |
+| 📱 iPhone 上已装的 sideload debug 版 | ✅ 已登录正常使用（TestFlight 材料 + dev 签名，2027-12 前有效）；重签的新 IPA 暂未安装（用户选择暂不装） |
 | 🧪 旧路线（串行签名 + 真分发证书 → TestFlight） | ❌ 已放弃：7GB runner 内存不够，尾部签名 3 次被 jetsam SIGKILL（串行化也无效） |
 
-## 二、当前正在跑的构建
+## 二、首次成功的构建（存档）
 
-- Run: **50729697034**，workflow: `.github/workflows/unsigned-ipa.yml`
-- 查看：`gh run view 50729697034 -R brucefengmm/Telegram-iOS --json status,conclusion`
-- 历程：Run 50701077183 挂在 Metal（坑 #8）→ Run 50702054012 走到最后、**唯一失败点是 dav1d**（坑 #3 在 runner 上的形态，见坑 #10）→ 补软链修复后重触发本 run
-- 上次 run 证明：Xcode 27.3 + `--overrideXcodeVersion` 全链路可用，14,236/14,830 个动作编译通过，只差 dav1d
-- 后续步骤：磁盘清理（含 Xcode.app 软链）→ Metal 工具链 → rules_apple patch → .bazelrc 注入 → generateProject（冒烟）→ 编译（~2h，上次实测 80 分钟到 96%）→ artifact
+- Run: **50729697034**（2026-12-21 12:40–15:20，2h40m），workflow: `.github/workflows/unsigned-ipa.yml`
+- 产物：artifact `telegram-personal-unsigned-5`，保留 30 天；每月 1 日 UTC 02:00 自动重建
+- 本地文件：未签名 `/tmp/ipa-dl/Telegram-personal-unsigned.ipa`、已重签
+  `/tmp/ipa-dl/Telegram-signed-20261221.ipa` 与 `~/Downloads/Telegram-signed-20261221.ipa`（重启会丢 /tmp，Downloads 那份保底）
+- 已校验：IPA sha256 `6ff9af6e93e45008c64c8d591b67a8ce3e2785e7e5a5ba7bb491ecf5ec14cc99` 与 build-manifest.json 一致
+- 手动装机命令（手机连 Mac 后）：
+  ```bash
+  xcrun devicectl device install app --device 00008160-0014284A22980036 ~/Downloads/Telegram-signed-20261221.ipa
+  ```
+  或重跑重签+装机一条龙：`bash build-system/personal/resign-install.sh <unsigned.ipa> 00008160-0014284A22980036`
 
-## 三、构建成功后的操作
+## 三、日常操作（成功后的标准流程）
 
 ```bash
-# 1. 下载未签名 IPA
-gh run download 50729697034 -R brucefengmm/Telegram-iOS \
+# 0. 触发新构建（或等每月 1 日自动触发）
+gh workflow run unsigned-ipa.yml -R brucefengmm/Telegram-iOS --ref personal
+
+# 1. 下载未签名 IPA（artifact 名用 gh run view 确认，形如 telegram-personal-unsigned-<n>）
+gh run download <run_id> -R brucefengmm/Telegram-iOS \
   -n telegram-personal-unsigned-<run_number> -D /tmp/ipa-dl
-# 2. 重签并装到自己手机（脚本已就绪：开发证书 + 7 个开发描述文件全在 Mac 上）
+
+# 2. 校验 sha256（对比 build-manifest.json）
+shasum -a 256 /tmp/ipa-dl/Telegram-personal-unsigned.ipa
+
+# 3. 重签并装到自己手机（脚本已就绪：开发证书 + 7 个开发描述文件全在 Mac 上）
 bash build-system/personal/resign-install.sh /tmp/ipa-dl/Telegram-personal-unsigned.ipa \
   00008160-0014284A22980036
-# 3. 朋友安装：把未签名 IPA 发给对方，对方用 Sideloadly/AltStore + 自己 Apple ID 自签
+#    （不带 UDID 参数 = 只重签不安装；重签产物写到当前目录 Telegram-signed-<日期>.ipa）
+
+# 4. 朋友安装：把未签名 IPA 发给对方，对方用 Sideloadly/AltStore + 自己 Apple ID 自签
 #    （免费 7 天）；或把对方设备 UDID 用 API 注册进团队后重签分发（100 台/年）
 ```
 
@@ -46,12 +60,12 @@ bash build-system/personal/resign-install.sh /tmp/ipa-dl/Telegram-personal-unsig
 
 | 文件 | 用途 |
 |---|---|
-| `.github/workflows/unsigned-ipa.yml` | AyuGram 式云构建工作流（含全部修复） |
+| `.github/workflows/unsigned-ipa.yml` | AyuGram 式云构建工作流（含全部修复，已验证跑通） |
 | `.github/workflows/testflight.yml` | 旧 TF 路线（免费机型不可行，留档） |
 | `.github/workflows/diag.yml` | runner 磁盘诊断工作流 |
 | `build-system/personal-configuration.json` | 个人构建配置（com.sweetpt.Telegram, team D7A8G8U3NT, api_id=8） |
 | `build-system/personal/patch-rules-apple.py` | rules_apple 运行时 patch/restore（profile 处理豁免） |
-| `build-system/personal/resign-install.sh` | 未签名 IPA 重签装机脚本 |
+| `build-system/personal/resign-install.sh` | 未签名 IPA 重签装机脚本（已实测跑通，见坑 #11） |
 | `PERSONAL-BUILD-NOTES.md` | 全程操作手册与历史 |
 | `~/telegram-codesigning/profiles/` | 7 个开发描述文件（2027-12 前有效） |
 | GitHub 仓库 | github.com/brucefengmm/Telegram-iOS（fork，分支 personal/master，已推送全部提交） |
@@ -78,6 +92,10 @@ bash build-system/personal/resign-install.sh /tmp/ipa-dl/Telegram-personal-unsig
    且 `build-dav1d-bazel.sh` 只对 sim/macos 重写路径 → runner 上该名字不存在 → clang 拿到无效 sysroot →
    `stdlib.h file not found`。修复：清理步骤里 `sudo ln -sfn /Applications/Xcode_27.3.app
    /Applications/Xcode.app`。上次 run 其余 14,236/14,830 动作全部通过，说明修这一处即可完成构建
+11. **重签脚本的扩展 bundle id 剥前缀错误（首次实跑发现）**：原脚本按 `TEAM.` / `cs.Telegram` 剥
+   `com.sweetpt.Telegram.BroadcastUpload` 的前缀，两者都对不上 → 6 个扩展全部找不到 profile。修复：
+   从 IPA 主 app 的 Info.plist 读真实 bundle id（`defaults read "$APP/Info" CFBundleIdentifier`）再剥，
+   自适配任何 bundle_id 配置
 
 ## 七、已放弃路线的原因记录（供决策参考）
 
@@ -86,11 +104,12 @@ bash build-system/personal/resign-install.sh /tmp/ipa-dl/Telegram-personal-unsig
   xcode-27-xlarge 付费机型（~$30/次，需 GitHub billing）或本地 Mac 编译上传（本地已验证能编出合格 IPA）
 - API 创建的第三张分发证书 X636RV88TG（私钥 /tmp/tf-dist.key，已失效/临时）——TestFlight 路线重启时重新创建即可
 
-## 八、新会话第一步
+## 八、当前状态与后续
 
-```bash
-gh run view 50729697034 -R brucefengmm/Telegram-iOS --json status,conclusion
-```
-- `in_progress` → 等待/按第三节操作
-- `completed + success` → 按第三节下载重签装机
-- `completed + failure` → `gh run view --log-failed 50729697034 -R brucefengmm/Telegram-iOS` 定位 → 修复 `.github/workflows/unsigned-ipa.yml` → 重触发
+**云构建闭环已全部验证**（触发 → 编译 → artifact → 下载 → 校验 → 重签）。剩余事项：
+
+1. **装机**：已重签的 IPA 在 `~/Downloads/Telegram-signed-20261221.ipa`，手机连 Mac 后执行第二节的
+   `devicectl device install app` 命令即可（覆盖已装 sideload 版，数据保留）
+2. **月度续期**：workflow 每月 1 日 UTC 02:00 自动构建；手机每月重签安装一次（第三节流程，约 10 分钟）
+3. **想要 TestFlight（production 推送）**：用分发证书 + TF profile 重签 unsigned IPA → altool 上传
+   （重签脚本需扩展：用 `~/telegram-codesigning/profiles-appstore/` 的分发 profile；该目录+脚本在 TF 流程暂停时已删，可从 git 历史恢复）
