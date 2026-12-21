@@ -11,21 +11,21 @@
 | 路线 | 状态 |
 |---|---|
 | 📱 iPhone 上已装的 sideload debug 版 | ✅ 已登录正常使用（TestFlight 材料 + dev 签名，2027-12 前有效） |
-| ☁️ AyuGram 式未签名 IPA 云构建 | ⏳ **进行中**：Run 50701077183（历史失败点已全部通过，正在磁盘清理阶段） |
+| ☁️ AyuGram 式未签名 IPA 云构建 | ⏳ **进行中**：Run 50702054012（2026-12-21 08:37 重触发，Metal 修复点待验证） |
 | 🧪 旧路线（串行签名 + 真分发证书 → TestFlight） | ❌ 已放弃：7GB runner 内存不够，尾部签名 3 次被 jetsam SIGKILL（串行化也无效） |
 
 ## 二、当前正在跑的构建
 
-- Run: **50701077183**，workflow: `.github/workflows/unsigned-ipa.yml`
-- 查看：`gh run view 50701077183 -R brucefengmm/Telegram-iOS --json status,conclusion`
-- 已通过步骤：Checkout+子模块（tgcalls URL 改写修复生效）、Xcode 选择、磁盘清理进行中
-- 后续步骤：Metal 工具链 → rules_apple patch → .bazelrc 注入 → generateProject（冒烟）→ 编译（~3h）→ artifact
+- Run: **50702054012**，workflow: `.github/workflows/unsigned-ipa.yml`
+- 查看：`gh run view 50702054012 -R brucefengmm/Telegram-iOS --json status,conclusion`
+- 上一次 Run 50701077183 挂在第 6 步 Metal 工具链（见第六节第 8 条），修复后重触发
+- 后续步骤：磁盘清理 → Metal 工具链 → rules_apple patch → .bazelrc 注入 → generateProject（冒烟）→ 编译（~3h）→ artifact
 
 ## 三、构建成功后的操作
 
 ```bash
 # 1. 下载未签名 IPA
-gh run download 50701077183 -R brucefengmm/Telegram-iOS \
+gh run download 50702054012 -R brucefengmm/Telegram-iOS \
   -n telegram-personal-unsigned-<run_number> -D /tmp/ipa-dl
 # 2. 重签并装到自己手机（脚本已就绪：开发证书 + 7 个开发描述文件全在 Mac 上）
 bash build-system/personal/resign-install.sh /tmp/ipa-dl/Telegram-personal-unsigned.ipa \
@@ -65,6 +65,13 @@ bash build-system/personal/resign-install.sh /tmp/ipa-dl/Telegram-personal-unsig
 5. **Make.py `--bazelArguments` 是死参数**（定义了但从未消费）→ 并发等限制用 `.bazelrc` 注入实现
 6. **尾部签名 jetsam SIGKILL（真分发签名路线）**：3 次实验（并行/jobs=2/串行化）均在同一点死亡 → 免费机型内存不够，**已放弃该路线**
 7. **Telegram 官方仓库的 fork：workflow_dispatch 触发要求工作流文件存在于默认分支** → `git push fork personal:master` 同步
+8. **Xcode 选择与磁盘清理自相矛盾（Metal 步骤秒挂）**：versions.json 钉 27.1，select 步骤把
+   `DEVELOPER_DIR=/Applications/Xcode_27.1.app` 写进 `GITHUB_ENV`，而清理步骤删掉 Xcode_27.1 真实目录（只留
+   27.3 软链）→ Metal 步骤继承失效路径 `xcrun: error: missing DEVELOPER_DIR path`。修复：select 步骤直接选
+   27.3（Make.py 已带 `--overrideXcodeVersion`，本机 27.3 编出过合格 IPA），全流程统一 27.3
+9. **fork 的 personal 分支曾与本地历史分叉（改写过的旧提交）**：push 被拒 non-fast-forward 时先
+   `git diff fork/personal HEAD` 比对树，确认本地领先后 `--force-with-lease` 覆盖；workflow_dispatch
+   用 `--ref personal` 即可（yml 修复推上 personal 后不再依赖 master）
 
 ## 七、已放弃路线的原因记录（供决策参考）
 
@@ -76,8 +83,8 @@ bash build-system/personal/resign-install.sh /tmp/ipa-dl/Telegram-personal-unsig
 ## 八、新会话第一步
 
 ```bash
-gh run view 50701077183 -R brucefengmm/Telegram-iOS --json status,conclusion
+gh run view 50702054012 -R brucefengmm/Telegram-iOS --json status,conclusion
 ```
 - `in_progress` → 等待/按第三节操作
 - `completed + success` → 按第三节下载重签装机
-- `completed + failure` → `gh run view --log-failed 50701077183 -R brucefengmm/Telegram-iOS` 定位 → 修复 `.github/workflows/unsigned-ipa.yml` → 重触发
+- `completed + failure` → `gh run view --log-failed 50702054012 -R brucefengmm/Telegram-iOS` 定位 → 修复 `.github/workflows/unsigned-ipa.yml` → 重触发
